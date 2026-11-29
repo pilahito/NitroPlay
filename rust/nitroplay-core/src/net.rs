@@ -37,6 +37,10 @@ impl UreqHttp {
         Self { user_agent: format!("NitroPlay/{}", env!("CARGO_PKG_VERSION")) }
     }
 
+    pub fn with_user_agent(user_agent: impl Into<String>) -> Self {
+        Self { user_agent: user_agent.into() }
+    }
+
     pub fn user_agent(&self) -> &str {
         &self.user_agent
     }
@@ -158,13 +162,19 @@ pub fn url_encode(s: &str) -> String {
 pub struct MockHttp {
     pub texts: std::collections::HashMap<String, Result<String, HttpError>>,
     pub bytes: Vec<u8>,
+    pub bytes_by_url: std::collections::HashMap<String, Result<Vec<u8>, HttpError>>,
     pub calls: std::cell::Cell<u32>,
 }
 
 #[cfg(test)]
 impl MockHttp {
     pub fn new() -> Self {
-        Self { texts: Default::default(), bytes: Vec::new(), calls: std::cell::Cell::new(0) }
+        Self {
+            texts: Default::default(),
+            bytes: Vec::new(),
+            bytes_by_url: Default::default(),
+            calls: std::cell::Cell::new(0),
+        }
     }
 }
 
@@ -178,8 +188,11 @@ impl Http for MockHttp {
         }
     }
 
-    fn get_bytes(&self, _url: &str, _max: u64) -> Result<Vec<u8>, HttpError> {
+    fn get_bytes(&self, url: &str, _max: u64) -> Result<Vec<u8>, HttpError> {
         self.calls.set(self.calls.get() + 1);
+        if let Some(r) = self.bytes_by_url.get(url) {
+            return r.clone();
+        }
         Ok(self.bytes.clone())
     }
 }

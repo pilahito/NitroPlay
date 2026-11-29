@@ -46,6 +46,10 @@ site/
 originales/
 marcos_nuevos/
 wallpapers*/
+/fondos/
+/nitroplay-data/
+/rust/nitroplay-gui/assets/fondos/
+/rust/nitroplay-gui/assets/marcos/
 /_tmp_*
 /_win*/
 /_apk/

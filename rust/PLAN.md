@@ -82,8 +82,8 @@ Visual estilo dashboard PS5: barra superior (`Inicio`, `Temas`, `Marcos`, `Remot
 
 ## 5. Orden estricto de ejecución (validar cada paso antes de avanzar)
 - Paso 0 (contrato + build limpio en TITAN): CLAUDE.md, PLAN.md y docs/STATE.md con esta especificación; `nitroplay-ref-sys` fuera de `default-members`; `cargo test` en verde para `nitroplay-core` y `nitroplay-cli`.
-- Paso 1 (interfaz 2.0 + packs `.zip` + proveedores de fondos): eliminar degradados y marcos por código; `WallpaperProvider` (Alpha Coders, PlayStation Oficial, GameWallpapers libres y local) con tests unitarios sobre HTML/JSON mockeado; importador `.zip` (`catalog.json` + `frame.png` + `theme.json`, `F9`/`F11`) en `nitroplay-gui`.
-- Paso 2 (protocolo NitroPlay en Rust puro contra la PS5 `192.168.8.44`): registro real por PIN de 8 dígitos + Account-ID, Wake-up y sesión real en `session.rs` (handshake, cifrado, recepción de H.264/HEVC y audio), verificable primero en `nitroplay-cli`.
+- Paso 1 (interfaz 2.0 + 40 temas con arte oficial Steam/Wallhaven + 35 marcos PNG + `ConsoleState`/`WAKEUP` + actualizador Novedades): verificado en TITAN (`56` tests `nitroplay-core` + `11` `psn-account`).
+- Paso 2 (protocolo NitroPlay en Rust puro: `ConsoleBackend`, `NitroPlaySession`, handshake HTTP + canal `Ctrl` cifrado + base `NitroPlayStream`/Takion + UI en `nitroplay-gui`): implementado en `session.rs` y `nitroplay-gui` con tests TCP locales; pendiente prueba real contra la PS5 `192.168.8.44` (junto al transporte UDP Takion 9296 completo para el Paso 3).
 - Paso 3 (renderizador wgpu DX12 + HDR10 + marcos + fuera de casa en Windows): `NitroPlaySession` a la superficie wgpu DX12 (cero OpenGL) con decodificación hardware, marcos PNG superpuestos, mando DualSense y perfiles Casa / Fuera de casa.
 - Paso 4 (Android y Meta Quest VR): `nitroplay-ffi` (UniFFI + cargo-ndk), clientes de Android y Quest, workflows de GitHub Actions para `.exe` y `.apk`.
 
@@ -101,4 +101,4 @@ Especificación completa en `CLAUDE.md` (sección "Actualizador desde GitHub y N
 - Fase A (`nitroplay-core::updater`): parseo de releases, SemVer, pre-releases, selección de asset, changelog. Tests sin red.
 - Fase B (`nitroplay-gui`, Windows): descarga con progreso, SHA-256 y "Actualizar y reiniciar" con script auxiliar.
 - Fase C (Android/Quest, Fase 4 del plan): contrato listo; descarga a caché e instalador nativo.
-Estado: NO iniciado. Depende de cerrar el Bloque 3 (`ui.html` sin degradados + `nitroplay-gui` compilando).
+Estado: Fase A (`updater.rs`) y Fase B (`nitroplay-gui`) implementadas en código; pendiente de verificación en TITAN. Fase C (Android/Quest) pendiente para el Paso 4.

@@ -1,6 +1,6 @@
 [package]
 name = "nitroplay-gui"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "NitroPlay para Windows: ventana con login de PSN integrado, todo en Rust"
 
@@ -16,3 +16,6 @@ wry = "0.57"
 tao = "0.37"
 rfd = "0.15"
 serde_json = "1"
+
+[build-dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }

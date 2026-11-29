@@ -1,58 +1,81 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><title>NitroPlay</title>
 <style>
-:root{--c1:#0f1424;--c2:#3d7bff;--c3:#6ea8ff;--acc:#3d7bff}
+:root{--bg:#070d1f;--panel:rgba(11,20,44,.86);--sidebar:rgba(7,13,30,.95);--border:rgba(110,168,255,.34);--accent:#3d7bff;--accent-fg:#ffffff}
 *{box-sizing:border-box}
-body{margin:0;font-family:"Segoe UI",sans-serif;color:#eef2ff;height:100vh;overflow:hidden;
-background:radial-gradient(circle at 15% 15%,color-mix(in srgb,var(--c2) 40%,transparent),transparent 55%),radial-gradient(circle at 85% 90%,color-mix(in srgb,var(--c3) 35%,transparent),transparent 50%),var(--c1);transition:background .4s}
-#veil{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;pointer-events:none;z-index:0}
-#app{display:flex;height:100vh;position:relative;z-index:1}
-aside{width:210px;background:rgba(0,0,0,.35);padding:20px 14px;display:flex;flex-direction:column;gap:6px;backdrop-filter:blur(6px)}
-.logo{font-size:24px;font-weight:700;color:var(--c3);margin:0 6px 18px;letter-spacing:1px}
-nav button{width:100%;text-align:left;background:transparent;border:0;color:#cdd6f4;padding:11px 12px;border-radius:9px;font-size:15px;cursor:pointer}
-nav button:hover{background:rgba(255,255,255,.08)}nav button.on{background:var(--acc);color:#fff}
-main{flex:1;padding:28px 34px;overflow:auto}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden}
+body{font-family:"Segoe UI",sans-serif;color:#eef2ff;background-color:var(--bg);background-repeat:no-repeat;background-position:center;background-size:cover;background-attachment:fixed;transition:background-color .25s,color .2s}
+#veil{position:fixed;inset:0;background:rgba(0,0,0,0.45);display:none;pointer-events:none;z-index:0}
+#app{display:flex;width:100%;height:100%;position:relative;z-index:1;overflow:hidden}
+aside{flex:0 0 240px;width:240px;min-width:240px;height:100%;background:var(--sidebar);padding:20px 16px 20px 20px;display:flex;flex-direction:column;gap:6px;border-right:1px solid var(--border);overflow-y:auto;transition:background .25s,border-color .25s}
+.logo{font-size:24px;font-weight:700;color:var(--accent);margin:0 4px 18px;letter-spacing:1px}
+nav button{width:100%;text-align:left;background:transparent;border:1px solid transparent;color:#d6def5;padding:11px 12px;border-radius:10px;font-size:15px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;white-space:nowrap;transition:background .15s,border-color .15s}
+nav button:hover{background:rgba(255,255,255,.08)}
+nav button.on{background:var(--accent);color:var(--accent-fg);font-weight:600}
+main{flex:1 1 0%;min-width:0;height:100%;padding:28px 34px;overflow-y:auto}
 section{display:none}section.on{display:block}
-h1{margin:0 0 6px;font-size:28px}h2{margin:22px 0 8px;font-size:18px;color:var(--c3)}
-p,li{color:#c8d0ea;line-height:1.55}.card{background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:18px;margin:12px 0;max-width:640px}
-button.p{background:var(--acc);color:#fff;border:0;border-radius:9px;padding:11px 22px;font-size:15px;cursor:pointer}
-button.p:hover{filter:brightness(1.15)}
-code,.id{font-family:Consolas,monospace}.id{font-size:26px;letter-spacing:2px;background:rgba(0,0,0,.4);padding:10px 14px;border-radius:9px;display:inline-block;margin:8px 0;user-select:all}
-.err{background:#5b1a1a;border:1px solid #b44;padding:10px 14px;border-radius:9px;max-width:640px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px;margin-top:14px}
-.fila{display:flex;gap:14px;flex-wrap:wrap;align-items:center}.fila label{display:flex;flex-direction:column;gap:4px;font-size:13px}.small{font-size:12px;opacity:.75}.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.chip{background:rgba(255,255,255,.1);color:#fff;border:0;border-radius:99px;padding:7px 16px;cursor:pointer;font-size:13px}.chip.on{background:var(--acc)}
-.pv{height:96px;border-radius:9px 9px 0 0;position:relative;overflow:hidden}.pv i{position:absolute;left:0;top:0;bottom:0;width:26%;background:rgba(0,0,0,.45)}.pv b{position:absolute;left:32%;top:14px;width:46%;height:9px;border-radius:5px;background:rgba(255,255,255,.85)}.pv u{position:absolute;left:32%;top:34px;width:30%;height:22px;border-radius:6px;background:var(--pc)}
-.tn{padding:9px 12px;background:rgba(0,0,0,.55);border-radius:0 0 9px 9px;font-size:13px;font-weight:600;display:flex;justify-content:space-between;align-items:center}.tn small{font-weight:400;opacity:.7}
-.tick{display:none;background:#fff;color:#000;border-radius:99px;padding:2px 9px;font-size:11px;font-weight:700}.t.on .tick{display:inline-block}
-.t{border-radius:12px;cursor:pointer;border:3px solid transparent;transition:transform .12s}
-.t small{font-weight:400;opacity:.8}.t.on{border-color:#fff}.t:hover{transform:translateY(-2px)}
-.badge{display:inline-block;padding:3px 9px;border-radius:99px;background:rgba(255,255,255,.12);font-size:12px;margin-left:8px}
-.stage{position:relative;width:100%;max-width:760px;aspect-ratio:16/9;background:#05070d;border-radius:12px;overflow:hidden;margin:12px 0}
-.vid{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 40%,#1b2a52,#05070d);color:#9fb4ff;text-align:center}
-.fr{position:absolute;inset:0;pointer-events:none;display:none}.fr.on{display:block}
-.fr i{position:absolute;font-style:normal;font-size:calc(var(--th)*1.6 + 10px);display:none}
-.fr i:nth-child(1){left:1.2%;top:1%}.fr i:nth-child(2){right:1.2%;top:1%}.fr i:nth-child(3){left:1.2%;bottom:1%}.fr i:nth-child(4){right:1.2%;bottom:1%}
-.f-fire{border:var(--th) solid #b3260e;box-shadow:inset 0 0 40px #ff450099,inset 0 0 8px #ffd27a}
-.f-fire i{display:block;color:#ffb347;text-shadow:0 0 8px #ff4500}
-.f-neon{border:var(--th) solid #14f4ff;box-shadow:inset 0 0 22px #14f4ff,inset 0 0 50px #ff2bd666,0 0 14px #14f4ff}
-.f-ps{border:var(--th) solid #0b2a6e;box-shadow:inset 0 0 0 3px #4d8dff}
-.f-ps i{display:block;font-weight:700}.f-ps i:nth-child(1){color:#3ddc84}.f-ps i:nth-child(2){color:#ff4d5e}.f-ps i:nth-child(3){color:#4d8dff}.f-ps i:nth-child(4){color:#ff7fd1}
-.f-crt{border:var(--th) solid #121212;border-radius:6% / 9%;box-shadow:inset 0 0 90px 24px #000;background:#0a0a0a}
-.frimg{position:absolute;inset:0;width:100%;height:100%;display:none;pointer-events:none}
-body.fs:not(.showfr) .fr,body.fs:not(.showfr) .frimg{display:none!important}body.fs:not(.showfr) .vid{inset:0!important;left:0!important;top:0!important;width:100%!important;height:100%!important}
-body.fs .stage{position:fixed;inset:0;max-width:none;width:100vw;height:100vh;aspect-ratio:auto;margin:0;border-radius:0;z-index:99}
+h1{margin:0 0 6px;font-size:28px}h2{margin:24px 0 10px;font-size:18px;color:var(--accent)}
+p,li{color:#c8d0ea;line-height:1.55}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:18px;margin:12px 0;max-width:960px;transition:background .25s,border-color .25s}
+button.p{background:var(--accent);color:var(--accent-fg);border:0;border-radius:9px;padding:10px 18px;font-size:14px;cursor:pointer;font-weight:600}
+button.p:hover{filter:brightness(1.1)}
+button.s{background:rgba(255,255,255,.10);color:#eef2ff;border:1px solid var(--border);border-radius:9px;padding:10px 16px;font-size:14px;cursor:pointer}
+button.s:hover{background:rgba(255,255,255,.18)}
+input,select{background:rgba(0,0,0,.55);color:#fff;border:1px solid var(--border);border-radius:8px;padding:9px 12px;font-size:14px}
+code,.id{font-family:Consolas,monospace}.id{font-size:26px;letter-spacing:2px;background:rgba(0,0,0,.55);padding:10px 14px;border-radius:9px;display:inline-block;margin:8px 0;user-select:all}
+.err{background:#5b1a1a;border:1px solid #b44;padding:10px 14px;border-radius:9px;max-width:960px;margin-bottom:12px}
+.ftabs{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 4px}
+.ftab{background:var(--panel);color:#dce5ff;border:1px solid var(--border);border-radius:99px;padding:8px 14px;font-size:13px;cursor:pointer;font-weight:500;transition:background .15s,border-color .15s}
+.ftab:hover{border-color:var(--accent)}
+.ftab.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px;margin-top:14px;max-width:1180px}
+.wcard,.tcard,.fcard{background:var(--panel);border:2px solid var(--border);border-radius:12px;overflow:hidden;transition:transform .12s,border-color .12s}
+.wcard,.fcard{cursor:pointer}
+.wcard:hover,.tcard:hover,.fcard:hover{transform:translateY(-2px);border-color:var(--accent)}
+.tcard.on,.fcard.on{border-color:var(--accent);outline:1px solid var(--accent)}
+.wthumb,.fthumb{width:100%;aspect-ratio:16/9;object-fit:cover;display:block;background:#05070d}
+.fthumb-none{width:100%;aspect-ratio:16/9;background:#05070d;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#9fb4ff;font-size:13px;border-bottom:1px solid rgba(255,255,255,.08)}
+.tpv{position:relative;width:100%;aspect-ratio:16/9;background:#070a12;overflow:hidden;cursor:pointer;border-bottom:1px solid var(--border)}
+.tthumb{width:100%;height:100%;object-fit:cover;display:none}
+.tpv-fallback{position:absolute;inset:0;padding:12px;display:flex;flex-direction:column;justify-content:space-between}
+.tpv-bar{display:flex;justify-content:space-between;align-items:center}
+.tpv-dot{width:12px;height:12px;border-radius:50%}
+.tpv-plat{position:absolute;top:8px;left:8px;padding:3px 9px;border-radius:99px;background:rgba(0,0,0,.76);border:1px solid rgba(255,255,255,.22);font-size:11px;color:#fff;z-index:2}
+.tpv-dl{position:absolute;bottom:8px;right:8px;padding:3px 8px;border-radius:6px;background:rgba(0,0,0,.78);font-size:11px;color:#dbe6ff;z-index:2}
+.tmeta,.wmeta,.fmeta{padding:11px 12px;display:flex;flex-direction:column;gap:6px;font-size:13px}
+.wmeta,.fmeta-row{flex-direction:row;justify-content:space-between;align-items:center}
+.tmeta-row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.wmeta b,.fmeta b,.tmeta b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fila{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.fila label{display:flex;flex-direction:column;gap:4px;font-size:13px}
+.small{font-size:12px;opacity:.84}
+.badge{display:inline-block;padding:3px 9px;border-radius:99px;background:rgba(255,255,255,.12);font-size:11px;margin-left:4px;white-space:nowrap}
+.badge.ready{background:#185e36;color:#c7ffe0}
+.badge.standby{background:#66460d;color:#ffe2a8}
+.badge.new{background:var(--accent);color:var(--accent-fg);font-size:11px}
+.stage{position:relative;width:100%;max-width:820px;aspect-ratio:16/9;background:#05070d;border-radius:12px;overflow:hidden;margin:12px 0;border:1px solid var(--border);box-shadow:0 8px 32px rgba(0,0,0,.45)}
+.vid{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0a1122;color:#cfe0ff;text-align:center;z-index:2}
+.frimg{position:absolute;inset:0;width:100%;height:100%;display:none;pointer-events:none;object-fit:fill;z-index:3}
+.frimg.opaque{z-index:1}
+.pbar{width:100%;height:8px;background:rgba(255,255,255,.12);border-radius:99px;overflow:hidden;margin:8px 0}
+.pbar>i{display:block;height:100%;width:0;background:var(--accent);transition:width .15s}
+pre.notes{white-space:pre-wrap;font-family:inherit;font-size:13px;color:#d6def5;margin:8px 0 0}
+body.fs:not(.showfr) .frimg{display:none!important}
+body.fs:not(.showfr) .vid{inset:0!important;left:0!important;top:0!important;width:100%!important;height:100%!important}
+body.fs .stage{position:fixed;inset:0;max-width:none;width:100vw;height:100vh;aspect-ratio:auto;margin:0;border-radius:0;z-index:99;border:0}
 </style></head><body>
 <div id="veil"></div>
 <div id="app">
 <aside><div class="logo">NitroPlay</div><nav>
-<button data-t="inicio">Inicio</button><button data-t="cuenta">Cuenta PSN</button><button data-t="consola">Consola</button><button data-t="temas">Temas</button><button data-t="marcos">Marcos</button><button data-t="calidad">HDR y calidad</button>
+<button data-t="inicio">Inicio</button><button data-t="cuenta">Cuenta PSN</button><button data-t="consola">Consola</button><button data-t="temas">Temas</button><button data-t="marcos">Marcos</button><button data-t="calidad">HDR y calidad</button><button data-t="updates"><span>Novedades</span><span class="badge new" id="updBadge" style="display:none">Nueva</span></button>
 </nav></aside>
 <main>
 <div id="err" class="err" style="display:none"></div>
 
-<section id="inicio"><h1>Bienvenido a NitroPlay</h1><p>Cliente comunitario de juego remoto para PS4 y PS5.</p>
+<section id="inicio"><h1>Bienvenido a NitroPlay</h1><p>Cliente de juego remoto en Rust para PS4 y PS5.</p>
 <div class="card"><b>Tu cuenta</b><span class="badge" id="estado"></span><p id="estadoTxt"></p><button class="p" onclick="go('cuenta')">Ir a Cuenta PSN</button></div>
-<div class="card"><b>Tema actual</b><p id="temaTxt"></p><button class="p" onclick="go('temas')">Cambiar tema</button></div></section>
+<div class="card"><b>Tema y marco activos</b><p id="temaTxt"></p><p id="marcoHomeTxt" class="small"></p><div class="fila"><button class="p" onclick="go('temas')">Cambiar tema</button><button class="s" onclick="go('marcos')">Elegir marco</button></div></div>
+<div class="card" id="homeUpdCard" style="display:none"><b>Actualización disponible</b><p id="homeUpdTxt"></p><button class="p" onclick="go('updates')">Ver novedades y actualizar</button></div></section>
 
 <section id="cuenta"><h1>Cuenta PSN</h1>
 <p>Inicia sesión con Sony dentro de esta ventana. No se guarda tu contraseña: solo el Account-ID que necesita la consola.</p>
@@ -63,26 +86,92 @@ body.fs .stage{position:fixed;inset:0;max-width:none;width:100vw;height:100vh;as
 <div class="card"><b>Vincular tu PS4/PS5</b><ol>
 <li>En la PS5: Ajustes → Sistema → Uso a distancia → Vincular dispositivo. Anota el PIN de 8 dígitos (caduca en minutos) y deja esa pantalla abierta.</li>
 <li>Inicia sesión con PSN en la pestaña Cuenta PSN.</li>
-<li>Busca la consola, escribe el PIN y pulsa Vincular.</li></ol>
-<input id="pin" inputmode="numeric" maxlength="8" placeholder="00000000" oninput="this.value=this.value.replace(/\D/g,'')" style="font:26px Consolas,monospace;letter-spacing:6px;width:230px;padding:8px 12px;border-radius:9px;border:1px solid #fff4;background:#0006;color:#fff"><p id="pinTxt" class="small"></p></div>
-<div class="card"><b>Consolas en tu red</b><p id="scanTxt">Pulsa buscar con la consola encendida y en la misma red.</p><button class="p" onclick="scan()">Buscar consolas</button><div id="cl"></div></div></section>
+<li>Busca la consola, escribe el PIN y pulsa Vincular. Si está en reposo (<code>620 Server Standby</code>), pulsa <b>Despertar</b>. Con las consolas vinculadas puedes iniciar la sesión con <b>Conectar</b>.</li></ol>
+<input id="pin" inputmode="numeric" maxlength="8" placeholder="00000000" oninput="this.value=this.value.replace(/\D/g,'')" style="font:26px Consolas,monospace;letter-spacing:6px;width:230px;padding:8px 12px;border-radius:9px"><p id="pinTxt" class="small"></p></div>
 
-<section id="temas"><h1>Temas</h1><p>Fondos a pantalla completa con oscurecimiento. <span class="badge" id="cnt"></span></p>
-<div class="chips" id="chips"></div>
-<div class="card"><p>Busca el fondo de cualquier juego (PlayStation, retro, Nintendo) en SteamGridDB.</p>
-<div class="fila"><input id="sgq" placeholder="Nombre del juego" style="flex:1"><button class="p" onclick="sgSearch()">Buscar</button></div>
-<p class="small" id="sgMsg">La búsqueda usará tu clave gratuita de SteamGridDB. Todavía no está conectada.</p></div>
-<div class="card"><p>Imágenes tuyas: JPG, PNG, WebP, GIF, MP4 o WebM.</p><button class="p" onclick="send('open:fondos')">Abrir mi carpeta de fondos</button></div>
-<div id="grid"><p class="small" id="vacio">Todavía no tienes fondos. Importa imágenes o busca un juego.</p></div></section>
+<div class="card" id="sessCard"><b>Sesión remota (NitroPlay Rust)</b> <span class="badge" id="sessBadge">Desconectada</span>
+<p id="sessMsg" class="small">Pulsa Conectar en una consola vinculada para abrir el canal de sesión y control cifrado.</p>
+<p id="sessMeta" class="small" style="display:none"></p>
+<div id="sessPinBox" style="display:none;margin:10px 0" class="fila">
+<input id="sessPin" placeholder="PIN de usuario en consola" style="width:210px">
+<button class="p" onclick="sendSessPin()">Enviar PIN</button>
+</div>
+<div id="sessCtrls" class="fila" style="display:none">
+<button class="p" onclick="send('session-home')">Botón PS (Inicio)</button>
+<button class="s" onclick="send('session-bed')">Reposo consola</button>
+<button class="s" onclick="send('session-stop')">Desconectar</button>
+</div></div>
 
-<section id="marcos"><h1>Marcos y pantalla completa</h1><p>Un marco alrededor del juego. Elige uno de los incluidos o importa un pack propio en formato .zip.</p>
-<div class="stage" id="stage"><div class="vid" id="vid"><b>Vista previa</b><span class="small" id="vq"></span></div><img id="frimg" class="frimg" alt=""><div class="fr" id="fr"><i></i><i></i><i></i><i></i></div></div>
-<div class="fila"><button class="p" onclick="send('fs')">Pantalla completa (F11)</button><button class="p" onclick="toggleFrame()" id="ftog">Marco: sí (F9)</button><label>Grosor <input type="range" id="fth" min="0" max="40" oninput="setTh(this.value)" onchange="send('frame-th:'+this.value)"></label></div>
-<div class="chips" id="flist"></div>
-<div class="card"><b>Importar pack (.zip)</b><p>Elige un pack con <code>catalog.json</code> y carpetas <code>temas/&lt;id&gt;/</code> con <code>theme.json</code>, <code>frame.png</code> y, si quieres, <code>wallpaper</code>. Los temas se instalan en tu carpeta de NitroPlay; los que no cumplan el formato se descartan y se indica por qué.</p>
-<button class="p" onclick="send('import-zip')">Importar pack (.zip)</button> <p class="small" id="impMsg"></p></div>
-<div class="card"><b>Carpeta de packs</b><p class="small">Aquí ves los packs instalados. Recargar vuelve a leer la lista.</p>
-<button class="p" onclick="send('open:marcos')">Abrir carpeta de packs</button> <button class="p" onclick="send('packs')">Recargar</button></div></section>
+<div class="card"><b>Consolas en tu red</b><p id="scanTxt">Pulsa buscar con la consola encendida o en reposo en la misma red.</p><button class="p" onclick="scan()">Buscar consolas</button><div id="cl"></div></div></section>
+
+<section id="temas"><h1>Temas de juegos</h1>
+<p>Catálogo organizado por plataforma con arte HD nítido a pantalla completa y descarga automática en disco.</p>
+<div class="card">
+<div class="fila">
+<button class="p" onclick="send('download-themes')">Descargar todos los temas HD</button>
+<button class="s" onclick="send('export-zip')">Exportar pack (.zip)</button>
+<button class="s" onclick="send('open:fondos')">Abrir carpeta fondos</button>
+<label class="fila" style="flex-direction:row;gap:8px;font-size:14px;margin-left:auto"><input type="checkbox" id="linkFrameToggle" checked> Aplicar también su marco al seleccionar un tema</label>
+</div>
+<p class="small" id="themesStatus" style="margin:10px 0 4px">Preparando catálogo...</p>
+<p class="small" id="themeFeedback" style="margin:0"></p>
+</div>
+<div class="ftabs" id="themeTabs">
+<button class="ftab on" data-plat="all" onclick="setThemeFilter('all')">Todos</button>
+<button class="ftab" data-plat="playstation" onclick="setThemeFilter('playstation')">PlayStation</button>
+<button class="ftab" data-plat="nintendo" onclick="setThemeFilter('nintendo')">Nintendo</button>
+<button class="ftab" data-plat="retro" onclick="setThemeFilter('retro')">Retro</button>
+<button class="ftab" data-plat="multi" onclick="setThemeFilter('multi')">Multiplataforma</button>
+</div>
+<div class="grid" id="themesGrid"></div>
+
+<h2>Fondos personalizados</h2>
+<div class="card">
+<p class="small">Usa tus propios fondos a pantalla completa o busca uno en línea. <span class="badge" id="cnt">0 fondos</span></p>
+<div class="fila">
+<button class="p" onclick="send('import-wallpapers')">Importar fondos propios</button>
+<button class="s" onclick="send('import-zip')">Importar pack (.zip)</button>
+<button class="s" onclick="send('open:fondos')">Abrir carpeta fondos</button>
+<button class="s" onclick="clearBg()">Quitar fondo</button>
+</div>
+<p class="small" id="wpLocalMsg"></p>
+</div>
+<div class="card"><b>Buscar fondos en línea</b>
+<div class="fila">
+<select id="wpProv">
+<option value="alphacoders">Alpha Coders</option>
+<option value="psoficial">PlayStation Oficial</option>
+<option value="gamewallpapers">GameWallpapers (libres)</option>
+</select>
+<input id="wpQ" placeholder="God of War, Spider-Man, Astro Bot..." onkeydown="if(event.key==='Enter')wpSearch()" style="flex:1;min-width:200px">
+<button class="p" onclick="wpSearch()">Buscar</button>
+</div>
+<p class="small" id="wpOnlineMsg"></p>
+<div id="wpGalleryBar" style="display:none;margin-top:8px"><button class="s" id="wpGalleryBtn">Abrir galería en el navegador</button></div>
+</div>
+<div class="grid" id="wpLocalGrid"></div>
+<h2 id="wpOnlineTitle" style="display:none">Resultados en línea</h2>
+<div class="grid" id="wpOnlineGrid"></div>
+</section>
+
+<section id="marcos"><h1>Marcos de pantalla</h1>
+<p>Marcos alrededor del juego en modo ventana (el centro negro se recorta automáticamente para dejar visible la señal). Pulsa <code>F9</code> para mostrar/ocultar y <code>F11</code> para pantalla completa. <span class="badge" id="frameCnt">0 marcos</span></p>
+<div class="stage" id="stage"><div class="vid" id="vid"><b>Señal de consola</b><span class="small" id="vq"></span></div><img id="frimg" class="frimg" alt=""></div>
+<div class="card">
+<div class="fila">
+<button class="p" onclick="send('fs')">Pantalla completa (F11)</button>
+<button class="s" onclick="toggleFrame()" id="ftog">Marco: sí (F9)</button>
+<button class="s" onclick="send('import-dir')">Importar carpeta</button>
+<button class="s" onclick="send('link-dir')">Cargar sin copiar</button>
+<button class="s" onclick="send('import-zip')">Importar pack (.zip)</button>
+<button class="s" onclick="send('open:marcos')">Abrir carpeta</button>
+<button class="s" onclick="send('packs');send('local-wps')">Recargar</button>
+</div>
+<p class="small" id="impMsg"></p>
+</div>
+<h2>Galería de marcos</h2>
+<div class="grid" id="flist"></div>
+</section>
 
 <section id="calidad"><h1>Calidad de transmisión</h1><p>Se guarda y se aplica a la próxima transmisión.</p>
 <div class="card"><div class="fila">
@@ -95,67 +184,554 @@ body.fs .stage{position:fixed;inset:0;max-width:none;width:100vw;height:100vh;as
 <label>Nitidez <select id="q_sharp"><option value="0">Apagada</option><option value="1">Baja</option><option value="2">Media</option><option value="3">Alta</option></select></label>
 <label><input type="checkbox" id="q_hdr"> HDR (requiere H.265)</label></div>
 <p class="small" id="qMsg"></p><button class="p" onclick="saveQ()">Guardar ajustes</button></div></section>
+
+<section id="updates"><h1>Actualizaciones y Novedades</h1>
+<p>Versión instalada: <code id="curVer">v__VER__</code> <span class="badge" id="updStatusBadge">Comprobando...</span></p>
+<div class="card">
+<div class="fila">
+<button class="p" onclick="checkUpd()">Buscar actualizaciones</button>
+<label class="fila" style="flex-direction:row;gap:6px;font-size:14px"><input type="checkbox" id="updPre" onchange="send('set-prerelease:'+(this.checked?1:0))"> Recibir versiones de prueba (pre-releases)</label>
+</div>
+<p class="small" id="updMsg"></p>
+<div id="updActionBox" style="display:none;margin-top:10px">
+<div class="fila">
+<button class="p" id="updDlBtn" onclick="startUpdDownload()" style="display:none">Descargar e instalar</button>
+<button class="p" id="updInstBtn" onclick="send('install-update')" style="display:none">Actualizar y reiniciar</button>
+<button class="s" id="updGhBtn" style="display:none">Ver release en GitHub</button>
+</div>
+<div id="updProgBox" style="display:none;margin-top:8px">
+<div class="pbar"><i id="updProgBar"></i></div>
+<span class="small" id="updProgTxt"></span>
+</div>
+</div>
+</div>
+<h2>Historial de novedades</h2>
+<div id="updNews"></div>
+</section>
 </main></div>
 <script>
-var STATE={bg:"__BG__",theme:"__THEME__",quality:__QUALITY__,frame:__FRAME__,account:"__ACCOUNT__",tab:"__TAB__",error:"__ERROR__"};
-var T=[["nitroplay","NitroPlay","Predeterminado","#0f1424","#3d7bff","#6ea8ff"]];
+var STATE={bg:"__BG__",theme:"__THEME__",quality:__QUALITY__,frame:__FRAME__,account:"__ACCOUNT__",tab:"__TAB__",error:"__ERROR__",ver:"__VER__",pre:__PRE__};
+var GAME_THEMES=[
+  {id:"ps5",name:"PlayStation 5",sub:"Consola PS5",platform:"playstation",platform_label:"PlayStation",bg:"#070d1f",panel:"rgba(11,20,44,.86)",sidebar:"rgba(7,13,30,.95)",border:"rgba(110,168,255,.34)",accent:"#3d7bff",fg:"#ffffff",frame:null}
+];
+var THEME_FILTER="all",FONDOS_DIR="",BG_CLEARED=false,CUSTOM_BG=false;
+var LOCAL_WPS=[],ONLINE_WPS=[],PK=[];
 function $(i){return document.getElementById(i)}
 function send(m){try{window.ipc.postMessage(m)}catch(e){}}
-function themeEntry(){return T.filter(function(x){return x[0]==STATE.theme})[0]||T[T.length-1]}
-function setAcc(c){document.documentElement.style.setProperty("--acc",c)}
-function applyTheme(id){var t=T.filter(function(x){return x[0]==id})[0]||T[T.length-1];var r=document.documentElement.style;r.setProperty("--c1",t[3]);r.setProperty("--c2",t[4]);r.setProperty("--c3",t[5]);STATE.theme=t[0];setAcc(t[4]);$("temaTxt").textContent=t[1]+" ("+t[2]+")";var a=document.querySelectorAll(".t");for(var i=0;i<a.length;i++)a[i].className="t"+(a[i].getAttribute("data-id")==t[0]?" on":"")}
-function pick(id){applyTheme(id);send("theme:"+id)}
+function esc(s){return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}
+function findTheme(id){
+  var c=(id=="ps1-clasico")?"ps1":id;
+  for(var i=0;i<GAME_THEMES.length;i++)if(GAME_THEMES[i].id==c)return GAME_THEMES[i];
+  return GAME_THEMES[0];
+}
+function hasFrameId(fid){if(!fid)return false;for(var i=0;i<PK.length;i++)if(PK[i].id==fid)return true;return false}
+function applyThemeCss(t){
+  var r=document.documentElement.style;
+  r.setProperty("--bg",t.bg);
+  r.setProperty("--panel",t.panel);
+  r.setProperty("--sidebar",t.sidebar);
+  r.setProperty("--border",t.border);
+  r.setProperty("--accent",t.accent);
+  r.setProperty("--accent-fg",t.fg);
+  STATE.theme=t.id;
+  $("temaTxt").textContent=t.name+" ("+t.sub+")";
+}
+function updateThemeTabCounts(){
+  var counts={all:GAME_THEMES.length,playstation:0,nintendo:0,retro:0,multi:0},ready=0;
+  for(var i=0;i<GAME_THEMES.length;i++){
+    var t=GAME_THEMES[i];
+    if(counts[t.platform]!==undefined)counts[t.platform]++;
+    if(t.wpData||t.downloaded)ready++;
+  }
+  var labels={all:"Todos",playstation:"PlayStation",nintendo:"Nintendo",retro:"Retro",multi:"Multiplataforma"};
+  var btns=document.querySelectorAll("#themeTabs .ftab");
+  for(var j=0;j<btns.length;j++){
+    var k=btns[j].getAttribute("data-plat");
+    btns[j].textContent=(labels[k]||k)+" ("+(counts[k]||0)+")";
+    btns[j].className="ftab"+(THEME_FILTER==k?" on":"");
+  }
+  return {ready:ready,total:GAME_THEMES.length};
+}
+function setThemeFilter(plat){
+  THEME_FILTER=plat||"all";
+  renderThemes();
+}
+function showThemeCatalog(data){
+  var old={};
+  for(var i=0;i<GAME_THEMES.length;i++)if(GAME_THEMES[i].wpData)old[GAME_THEMES[i].id]=GAME_THEMES[i].wpData;
+  if(data&&data.items&&data.items.length){
+    GAME_THEMES=data.items.map(function(t){
+      if(old[t.id]){t.wpData=old[t.id];t.downloaded=true}
+      return t;
+    });
+  }
+  if(data&&data.fondos_dir)FONDOS_DIR=data.fondos_dir;
+  applyThemeCss(findTheme(STATE.theme));
+  renderThemes();
+}
+function setThemeWp(id,dataUrl){
+  for(var i=0;i<GAME_THEMES.length;i++){
+    var t=GAME_THEMES[i];
+    if(t.id==id){
+      t.wpData=dataUrl;t.downloaded=true;t.err=null;
+      var img=$("timg-"+id),fall=$("tfall-"+id),dl=$("tdl-"+id);
+      if(img){img.src=dataUrl;img.style.display="block"}
+      if(fall)fall.style.display="none";
+      if(dl)dl.style.display="none";
+      if(STATE.theme==id&&!BG_CLEARED&&!CUSTOM_BG&&!document.body.style.backgroundImage)applyBg(dataUrl);
+      updateThemeTabCounts();
+      return;
+    }
+  }
+}
+function setThemeWpErr(id,msg){
+  for(var i=0;i<GAME_THEMES.length;i++){
+    var t=GAME_THEMES[i];
+    if(t.id==id){
+      t.err=msg;
+      var dl=$("tdl-"+id);
+      if(dl&&!t.wpData){dl.textContent="Sin arte";dl.title=msg}
+      return;
+    }
+  }
+}
+function themeDlStatus(msg){
+  var el=$("themesStatus");
+  if(el)el.textContent=msg;
+}
+function renderThemes(){
+  var stat=updateThemeTabCounts();
+  if($("themesStatus")&&(!$("themesStatus").textContent||$("themesStatus").textContent.indexOf("Descargando")!==0)){
+    $("themesStatus").textContent="Fondos HD listos: "+stat.ready+"/"+stat.total+(FONDOS_DIR?(" · Carpeta: "+FONDOS_DIR):"");
+  }
+  var g=$("themesGrid"),h="";
+  for(var i=0;i<GAME_THEMES.length;i++){
+    var t=GAME_THEMES[i];
+    if(THEME_FILTER!="all"&&t.platform!=THEME_FILTER)continue;
+    var on=STATE.theme==t.id,hasF=hasFrameId(t.frame),hasImg=!!t.wpData;
+    h+='<div class="tcard'+(on?" on":"")+'">';
+    h+='<div class="tpv" onclick="pickTheme(\''+t.id+'\')" style="background:'+t.bg+'">';
+    h+='<img class="tthumb" id="timg-'+t.id+'"'+(hasImg?' src="'+t.wpData+'" style="display:block"':'')+' alt="'+esc(t.name)+'">';
+    h+='<div class="tpv-fallback" id="tfall-'+t.id+'" style="background:'+t.bg+';'+(hasImg?'display:none':'')+'">';
+    h+='<div class="tpv-bar"><span></span><span class="tpv-dot" style="background:'+t.accent+'"></span></div>';
+    h+='<div><b style="font-size:15px;color:#fff;display:block">'+esc(t.name)+'</b><span class="small">'+esc(t.sub)+'</span></div>';
+    h+='</div>';
+    h+='<span class="tpv-plat">'+esc(t.platform_label||t.platform)+'</span>';
+    h+='<span class="tpv-dl" id="tdl-'+t.id+'" style="'+(hasImg?"display:none":"")+'"'+(t.err?' title="'+esc(t.err)+'"':'')+'>'+(t.err?"Sin arte":(t.downloaded?"Cargando...":"Pendiente HD"))+'</span>';
+    h+='</div><div class="tmeta">';
+    h+='<div class="tmeta-row"><b title="'+esc(t.name)+'">'+esc(t.name)+'</b><span class="small">'+esc(t.sub)+'</span></div>';
+    h+='<div class="tmeta-row"><button class="p" style="padding:7px 12px;font-size:12px" onclick="pickTheme(\''+t.id+'\')">'+(on?"Activo":"Aplicar tema")+'</button>';
+    if(hasF){
+      h+='<button class="s" style="padding:7px 10px;font-size:12px" onclick="pickThemeWithFrame(\''+t.id+'\')">+ su marco</button>';
+    }
+    h+='</div></div></div>';
+  }
+  g.innerHTML=h;
+}
+function pickTheme(id){
+  var t=findTheme(id);
+  BG_CLEARED=false;CUSTOM_BG=false;
+  applyThemeCss(t);
+  send("theme:"+t.id);
+  if(t.wpData)applyBg(t.wpData);
+  else{applyBg("");send("theme-wp:"+t.id)}
+  var linkFrame=$("linkFrameToggle")&&$("linkFrameToggle").checked;
+  if(linkFrame&&t.frame&&hasFrameId(t.frame)){
+    STATE.frame.on=true;
+    pickFrame(t.frame);
+    $("themeFeedback").textContent="Tema \""+t.name+"\" y su marco aplicados.";
+  }else{
+    $("themeFeedback").textContent="Tema \""+t.name+"\" aplicado.";
+  }
+  renderThemes();
+}
+function pickThemeWithFrame(id){
+  var t=findTheme(id);
+  BG_CLEARED=false;CUSTOM_BG=false;
+  applyThemeCss(t);
+  send("theme:"+t.id);
+  if(t.wpData)applyBg(t.wpData);
+  else{applyBg("");send("theme-wp:"+t.id)}
+  if(t.frame&&hasFrameId(t.frame)){
+    STATE.frame.on=true;
+    pickFrame(t.frame);
+    $("themeFeedback").textContent="Tema \""+t.name+"\" + marco aplicados.";
+  }
+  renderThemes();
+}
 function go(t){STATE.tab=t;var s=document.querySelectorAll("section");for(var i=0;i<s.length;i++)s[i].className=(s[i].id==t?"on":"");var b=document.querySelectorAll("nav button");for(var j=0;j<b.length;j++)b[j].className=(b[j].getAttribute("data-t")==t?"on":"")}
 function login(){send("login")}
 window.link=function(ip,kind){var v=$("pin").value,t=$("pinTxt");if(v.length!=8){t.textContent="Escribe primero el PIN de 8 dígitos.";return}t.textContent="Vinculando con "+ip+"...";send("reg:"+ip+"|"+kind+"|"+v)};
-window.regDone=function(ok,msg){$("pinTxt").textContent=msg;if(ok)$("pin").value=""};
-window.importDone=function(ok,msg){$("impMsg").textContent=msg;if(ok)send("packs")};
+window.regDone=function(ok,msg){$("pinTxt").textContent=msg;if(ok){$("pin").value="";send("scan")}};
+window.wake=function(ip){var el=$("wake-"+ip);if(el)el.textContent="Enviando WAKEUP y esperando 200 Ok...";send("wakeup:"+ip)};
+window.wakeupDone=function(ip,ok,code,label,msg){
+  var el=$("wake-"+ip);if(el)el.textContent=msg;
+  var b=$("st-"+ip);if(b){b.textContent=label+" ("+code+")";b.className="badge "+(ok?"ready":"standby")}
+  var btn=$("wakebtn-"+ip);if(btn&&ok)btn.style.display="none";
+};
+function connectConsole(ip){send("connect:"+ip)}
+function sendSessPin(){var v=$("sessPin").value.trim();if(!v)return;send("session-pin:"+v);$("sessPin").value=""}
+function showSession(s){
+  var b=$("sessBadge"),m=$("sessMsg"),meta=$("sessMeta"),pin=$("sessPinBox"),ctrls=$("sessCtrls");
+  m.textContent=s.msg||"";
+  if(s.state=="connected"){
+    b.textContent="En sesión";b.className="badge ready";
+    meta.style.display="block";meta.textContent="ID de sesión: "+(s.session_id||"-")+" · Heartbeats: "+(s.heartbeats||0);
+    pin.style.display="none";ctrls.style.display="flex";
+  }else if(s.state=="pin"){
+    b.textContent="PIN requerido";b.className="badge standby";
+    meta.style.display="none";pin.style.display="flex";ctrls.style.display="flex";
+  }else if(s.state=="connecting"){
+    b.textContent="Conectando...";b.className="badge standby";
+    meta.style.display="none";pin.style.display="none";ctrls.style.display="none";
+  }else if(s.state=="error"){
+    b.textContent="Error";b.className="badge";
+    meta.style.display="none";pin.style.display="none";ctrls.style.display="none";
+  }else{
+    b.textContent="Desconectada";b.className="badge";
+    meta.style.display="none";pin.style.display="none";ctrls.style.display="none";
+  }
+}
+window.importDone=function(ok,msg){
+  $("impMsg").textContent=msg;
+  $("wpLocalMsg").textContent=msg;
+  $("themeFeedback").textContent=msg;
+  if(ok){send("packs");send("local-wps")}
+};
 function scan(){$("scanTxt").textContent="Buscando consolas (unos 4 segundos)...";send("scan")}
-function showConsoles(a){var t=$("scanTxt"),l=$("cl"),h="";if(!a.length){t.textContent="No encontré consolas. Comprueba que está encendida (o en reposo) y en la misma red.";l.innerHTML="";return}t.textContent="Encontradas: "+a.length+".";for(var i=0;i<a.length;i++){var k=/PS5/i.test(a[i].t)?"ps5":"ps4";h+="<div class=\"card\"><b>"+(a[i].n||"Consola")+"</b> <span class=\"badge\">"+a[i].t+"</span> <span class=\"badge\">"+a[i].s+"</span><p>Dirección: <code>"+a[i].ip+"</code></p><button class=\"p\" onclick=\"link('"+a[i].ip+"','"+k+"')\">Vincular</button></div>"}l.innerHTML=h}
-function applyBg(d){var b=document.body.style;if(d){b.backgroundImage="url("+d+")";b.backgroundSize="cover";b.backgroundPosition="center";$("veil").style.display="block"}else{b.backgroundImage="";b.backgroundSize="";$("veil").style.display="none"}}
-function setBg(f){if(!f)return;var r=new FileReader();r.onload=function(){var im=new Image();im.onload=function(){var s=Math.min(1,1920/im.width),c=document.createElement("canvas");c.width=Math.round(im.width*s);c.height=Math.round(im.height*s);c.getContext("2d").drawImage(im,0,0,c.width,c.height);var d=c.toDataURL("image/jpeg",0.85);applyBg(d);send("bg:"+d)};im.src=r.result};r.readAsDataURL(f)}
-function clearBg(){applyBg("");send("bg-clear")}
+function showConsoles(a){
+  var t=$("scanTxt"),l=$("cl"),h="";
+  if(!a.length){t.textContent="No encontré consolas. Comprueba que está encendida (o en reposo) y en la misma red.";l.innerHTML="";return}
+  t.textContent="Encontradas: "+a.length+".";
+  for(var i=0;i<a.length;i++){
+    var c=a[i],k=/PS5/i.test(c.t)?"ps5":"ps4",cls=c.st=="ready"?"ready":(c.st=="standby"?"standby":"");
+    h+='<div class="card"><b>'+esc(c.n||"Consola")+'</b> <span class="badge">'+esc(c.t)+'</span> ';
+    h+='<span id="st-'+esc(c.ip)+'" class="badge '+cls+'">'+esc(c.s)+' ('+esc(c.code)+')</span>';
+    h+='<p>Dirección: <code>'+esc(c.ip)+'</code>'+(c.reg?' · <span class="small">Vinculada</span>':'')+'</p>';
+    h+='<div class="fila">';
+    if(c.reg){
+      h+='<button class="p" onclick="connectConsole(\''+esc(c.ip)+'\')">Conectar (Sesión)</button>';
+      h+='<button class="s" onclick="link(\''+esc(c.ip)+'\',\''+k+'\')">Re-vincular</button>';
+    }else{
+      h+='<button class="p" onclick="link(\''+esc(c.ip)+'\',\''+k+'\')">Vincular</button>';
+    }
+    if(c.st=="standby"){
+      h+='<button class="s" id="wakebtn-'+esc(c.ip)+'" onclick="wake(\''+esc(c.ip)+'\')">Despertar (WAKEUP)</button>';
+    }
+    h+='</div><p class="small" id="wake-'+esc(c.ip)+'"></p></div>';
+  }
+  l.innerHTML=h;
+}
+function applyBg(d){
+  var b=document.body.style;
+  if(d){b.backgroundImage='url("'+d+'")';b.backgroundSize="cover";b.backgroundPosition="center";$("veil").style.display="block"}
+  else{b.backgroundImage="";b.backgroundSize="";$("veil").style.display="none"}
+}
+function resizeAndSaveBg(dataUrl){
+  CUSTOM_BG=true;BG_CLEARED=false;
+  var im=new Image();
+  im.onload=function(){
+    var s=Math.min(1,1920/im.width),c=document.createElement("canvas");
+    c.width=Math.round(im.width*s);c.height=Math.round(im.height*s);
+    c.getContext("2d").drawImage(im,0,0,c.width,c.height);
+    var d=c.toDataURL("image/jpeg",0.88);
+    applyBg(d);send("bg:"+d);
+  };
+  im.src=dataUrl;
+}
+function clearBg(){CUSTOM_BG=false;BG_CLEARED=true;applyBg("");send("bg-clear")}
 function copyId(){var r=document.createRange();r.selectNode($("idVal"));var s=window.getSelection();s.removeAllRanges();s.addRange(r);document.execCommand("copy");$("cp").textContent="Copiado"}
+
+function showLocalWps(a){
+  LOCAL_WPS=a||[];
+  $("cnt").textContent=LOCAL_WPS.length+" fondo"+(LOCAL_WPS.length==1?"":"s");
+  var g=$("wpLocalGrid");
+  if(!LOCAL_WPS.length){
+    g.innerHTML='<p class="small">Sin fondos personalizados todavía. Importa imágenes propias o busca arriba.</p>';
+    return;
+  }
+  var h="";
+  for(var i=0;i<LOCAL_WPS.length;i++){
+    var w=LOCAL_WPS[i],dim=(w.w&&w.h)?(w.w+"×"+w.h):"Local";
+    h+='<div class="wcard" onclick="pickLocalWp('+w.idx+')">';
+    h+='<img class="wthumb" id="wpt-'+w.idx+'" alt="'+esc(w.title)+'">';
+    h+='<div class="wmeta"><b title="'+esc(w.title)+'">'+esc(w.title)+'</b><span class="small">'+esc(dim)+'</span></div></div>';
+  }
+  g.innerHTML=h;
+  send("wp-thumbs");
+}
+function setWpThumb(idx,dataUrl){
+  for(var i=0;i<LOCAL_WPS.length;i++)if(LOCAL_WPS[i].idx==idx)LOCAL_WPS[i].data=dataUrl;
+  var el=$("wpt-"+idx);if(el)el.src=dataUrl;
+}
+function pickLocalWp(idx){
+  for(var i=0;i<LOCAL_WPS.length;i++){
+    if(LOCAL_WPS[i].idx==idx){
+      if(LOCAL_WPS[i].data){
+        resizeAndSaveBg(LOCAL_WPS[i].data);
+        $("wpLocalMsg").textContent="Fondo aplicado: "+LOCAL_WPS[i].title;
+      }else{
+        $("wpLocalMsg").textContent="Cargando fondo "+LOCAL_WPS[i].title+"...";
+        send("wp-apply-local:"+idx);
+      }
+      return;
+    }
+  }
+}
+function wpSearch(){
+  var prov=$("wpProv").value,q=$("wpQ").value.trim();
+  $("wpOnlineMsg").textContent="Buscando en "+prov+"...";
+  $("wpGalleryBar").style.display="none";
+  send("wp-search:"+prov+"|"+q);
+}
+function showOnlineWps(res){
+  var msg=$("wpOnlineMsg"),gbar=$("wpGalleryBar"),grid=$("wpOnlineGrid"),ttl=$("wpOnlineTitle");
+  if(!res.ok){
+    msg.textContent=res.msg||"Error al buscar.";
+    if(res.blocked&&res.gallery){
+      gbar.style.display="block";
+      $("wpGalleryBtn").onclick=function(){send("open-url:"+res.gallery)};
+    }
+    grid.innerHTML="";ttl.style.display="none";
+    return;
+  }
+  ONLINE_WPS=res.items||[];
+  msg.textContent="Encontrados: "+ONLINE_WPS.length+" fondos.";
+  ttl.style.display=ONLINE_WPS.length?"block":"none";
+  var h="";
+  for(var i=0;i<ONLINE_WPS.length;i++){
+    var it=ONLINE_WPS[i],dim=(it.w&&it.h)?(it.w+"×"+it.h):"HD";
+    h+='<div class="wcard" onclick="pickOnlineWp('+i+')">';
+    h+='<img class="wthumb" src="'+esc(it.thumb_url)+'" alt="'+esc(it.title)+'">';
+    h+='<div class="wmeta"><b title="'+esc(it.title)+'">'+esc(it.title)+'</b><span class="small">'+esc(dim)+'</span></div></div>';
+  }
+  grid.innerHTML=h;
+}
+function pickOnlineWp(i){
+  var it=ONLINE_WPS[i];if(!it)return;
+  $("wpOnlineMsg").textContent="Descargando "+it.title+"...";
+  send("wp-apply-url:"+it.image_url);
+}
+function applyOnlineBg(dataUrl){
+  resizeAndSaveBg(dataUrl);
+  $("wpOnlineMsg").textContent="Fondo descargado, guardado en caché y aplicado.";
+}
+function applyLocalBg(dataUrl){
+  resizeAndSaveBg(dataUrl);
+  $("wpLocalMsg").textContent="Fondo local aplicado.";
+}
+function wpError(m){$("wpOnlineMsg").textContent=m}
+function wpLocalError(m){$("wpLocalMsg").textContent=m}
+
+function checkUpd(){$("updStatusBadge").textContent="Consultando GitHub...";$("updMsg").textContent="";send("check-updates")}
+function startUpdDownload(){
+  $("updDlBtn").style.display="none";
+  $("updProgBox").style.display="block";
+  $("updProgBar").style.width="0%";
+  $("updProgTxt").textContent="Iniciando descarga...";
+  send("download-update");
+}
+function updateProgress(done,total){
+  var pct=total>0?Math.min(100,Math.round(done*100/total)):0;
+  $("updProgBar").style.width=pct+"%";
+  var mb=(done/1048576).toFixed(1),tmb=total>0?(" / "+(total/1048576).toFixed(1)+" MB"):"";
+  $("updProgTxt").textContent=mb+" MB"+tmb+(total>0?(" ("+pct+"%)"):"");
+}
+function updateDownloaded(ok,info){
+  if(ok){
+    $("updProgBar").style.width="100%";
+    $("updProgTxt").textContent="Descarga verificada: "+info;
+    $("updInstBtn").style.display="inline-block";
+  }else{
+    $("updMsg").textContent=info;
+    $("updDlBtn").style.display="inline-block";
+  }
+}
+function showUpdates(res){
+  var badge=$("updStatusBadge"),msg=$("updMsg"),act=$("updActionBox"),dl=$("updDlBtn"),inst=$("updInstBtn"),gh=$("updGhBtn"),news=$("updNews");
+  $("updPre").checked=!!res.include_pre;
+  if(!res.ok){
+    badge.textContent="Sin conexión";badge.className="badge";
+    msg.textContent=res.msg||"No se pudo consultar GitHub.";
+    act.style.display="none";
+    return;
+  }
+  if(res.update_available&&res.latest){
+    var l=res.latest;
+    badge.textContent="Disponible v"+l.version;badge.className="badge standby";
+    $("updBadge").style.display="inline-block";
+    $("homeUpdCard").style.display="block";
+    $("homeUpdTxt").textContent="Nueva versión v"+l.version+" disponible ("+l.title+").";
+    msg.textContent="Hay una versión más reciente: v"+l.version+(l.asset_name?(" · "+l.asset_name):"");
+    act.style.display="block";
+    dl.style.display=l.has_asset?"inline-block":"none";
+    inst.style.display="none";
+    if(l.html_url){gh.style.display="inline-block";gh.onclick=function(){send("open-url:"+l.html_url)}}
+  }else{
+    badge.textContent="Al día";badge.className="badge ready";
+    $("updBadge").style.display="none";
+    $("homeUpdCard").style.display="none";
+    msg.textContent=res.latest?("Ya estás en la última versión (v"+res.current+")."):"No hay releases publicadas todavía.";
+    act.style.display="none";
+  }
+  var list=res.news||[],h="";
+  if(!list.length){
+    news.innerHTML='<p class="small">Sin notas de release disponibles.</p>';
+    return;
+  }
+  for(var i=0;i<list.length;i++){
+    var r=list[i];
+    h+='<div class="card"><b>'+esc(r.title)+'</b> <span class="badge">v'+esc(r.version)+'</span>';
+    if(r.is_prerelease)h+=' <span class="badge standby">Pre-release</span>';
+    if(r.date)h+=' <span class="small">'+esc(r.date)+'</span>';
+    if(r.notes)h+='<pre class="notes">'+esc(r.notes)+'</pre>';
+    if(r.html_url)h+='<div style="margin-top:10px"><button class="s" onclick="send(\'open-url:'+esc(r.html_url)+'\')">Ver release en GitHub</button></div>';
+    h+='</div>';
+  }
+  news.innerHTML=h;
+}
+
+function processFrameImage(p,rawUrl,done){
+  var im=new Image();
+  im.onload=function(){
+    var w=im.naturalWidth||im.width,h=im.naturalHeight||im.height;
+    if(!w||!h){done(rawUrl,true);return}
+    var scale=Math.min(1,1376/w),cw=Math.max(1,Math.round(w*scale)),ch=Math.max(1,Math.round(h*scale));
+    var c=document.createElement("canvas");c.width=cw;c.height=ch;
+    var ctx=c.getContext("2d");ctx.drawImage(im,0,0,cw,ch);
+    var imgData=ctx.getImageData(0,0,cw,ch),d=imgData.data;
+    var cx=cw>>1,cy=ch>>1,ci=(cy*cw+cx)*4;
+    if(d[ci+3]<25){done(rawUrl,true);return}
+    var sx=cx,sy=cy,best=255*3;
+    for(var oy=-12;oy<=12;oy+=6)for(var ox=-12;ox<=12;ox+=6){
+      var tx=cx+ox,ty=cy+oy;
+      if(tx>=0&&tx<cw&&ty>=0&&ty<ch){
+        var ti=(ty*cw+tx)*4,sum=d[ti]+d[ti+1]+d[ti+2];
+        if(d[ti+3]>128&&sum<best){best=sum;sx=tx;sy=ty}
+      }
+    }
+    var si=(sy*cw+sx)*4;
+    if(d[si]<50&&d[si+1]<50&&d[si+2]<50&&d[si+3]>128){
+      var vis=new Uint8Array(cw*ch),qx=new Int32Array(cw*ch),qy=new Int32Array(cw*ch);
+      var head=0,tail=0,minX=cw,maxX=0,minY=ch,maxY=0;
+      vis[sy*cw+sx]=1;qx[tail]=sx;qy[tail]=sy;tail++;
+      while(head<tail){
+        var x=qx[head],y=qy[head];head++;
+        var idx=(y*cw+x)*4;
+        d[idx+3]=0;
+        if(x<minX)minX=x;if(x>maxX)maxX=x;
+        if(y<minY)minY=y;if(y>maxY)maxY=y;
+        var nb=[x-1,y,x+1,y,x,y-1,x,y+1];
+        for(var k=0;k<8;k+=2){
+          var nx=nb[k],ny=nb[k+1];
+          if(nx>=0&&nx<cw&&ny>=0&&ny<ch){
+            var vi=ny*cw+nx;
+            if(!vis[vi]){
+              var pi=vi*4;
+              if(d[pi]<52&&d[pi+1]<52&&d[pi+2]<52&&d[pi+3]>128){
+                vis[vi]=1;qx[tail]=nx;qy[tail]=ny;tail++;
+              }
+            }
+          }
+        }
+      }
+      ctx.putImageData(imgData,0,0);
+      if(!p.has_vp&&(maxX-minX)>cw*0.25&&(maxY-minY)>ch*0.25){
+        p.vx=(minX*100/cw);p.vy=(minY*100/ch);
+        p.vw=((maxX-minX+1)*100/cw);p.vh=((maxY-minY+1)*100/ch);
+      }
+      done(c.toDataURL("image/png"),true);
+      return;
+    }
+    done(rawUrl,false);
+  };
+  im.onerror=function(){done(rawUrl,false)};
+  im.src=rawUrl;
+}
+
+function drawFl(){
+  $("frameCnt").textContent=PK.length+" marco"+(PK.length==1?"":"s");
+  var h="";
+  var noneOn=STATE.frame.id=="none";
+  h+='<div class="fcard'+(noneOn?" on":"")+'" onclick="pickFrame(\'none\')">';
+  h+='<div class="fthumb-none"><b>Sin marco</b><span class="small">16:9 limpio</span></div>';
+  h+='<div class="fmeta"><div class="fmeta-row"><b>Sin marco</b><span class="badge">Limpio</span></div></div></div>';
+  for(var i=0;i<PK.length;i++){
+    var p=PK[i],on=STATE.frame.id==p.id;
+    h+='<div class="fcard'+(on?" on":"")+'" onclick="pickFrame(\''+esc(p.id)+'\')">';
+    h+='<img class="fthumb" id="fimg-'+esc(p.id)+'"'+(p.img?' src="'+p.img+'"':'')+' alt="'+esc(p.n)+'">';
+    h+='<div class="fmeta"><div class="fmeta-row"><b title="'+esc(p.n)+'">'+esc(p.n)+'</b><span class="badge">'+esc(p.s.toUpperCase())+'</span></div></div></div>';
+  }
+  $("flist").innerHTML=h;
+}
+function applyFrame(){
+  var f=STATE.frame,im=$("frimg"),vd=$("vid"),user=f.id.indexOf("u-")==0,pk=null,i;
+  if(user)for(i=0;i<PK.length;i++)if(PK[i].id==f.id)pk=PK[i];
+  var p=pk;
+  if(p&&!p.img){if(!p.ask){p.ask=1;send("pack:"+p.id)}p=null}
+  var show=f.on&&f.id!="none"&&user&&p;
+  im.style.display=show?"block":"none";
+  im.className="frimg"+(show&&!p.transparent?" opaque":"");
+  if(show){
+    im.src=p.img;
+    vd.style.cssText="inset:auto;left:"+p.vx+"%;top:"+p.vy+"%;width:"+p.vw+"%;height:"+p.vh+"%";
+    $("marcoHomeTxt").textContent="Marco activo: "+p.n+" ("+p.s.toUpperCase()+")"+(f.on?"":" [oculto]");
+  }else{
+    vd.style.cssText="";
+    $("marcoHomeTxt").textContent=f.id=="none"?"Marco activo: Sin marco":"Marco activo: "+f.id;
+  }
+  $("ftog").textContent="Marco: "+(f.on?"sí":"no")+" (F9)";
+  drawFl();
+}
+function pickFrame(id){STATE.frame.id=id;applyFrame();send("frame:"+id)}
+function toggleFrame(){STATE.frame.on=!STATE.frame.on;applyFrame();send("frame-on:"+(STATE.frame.on?1:0))}
+function showPacks(a){
+  var old={};for(var i=0;i<PK.length;i++)old[PK[i].id]=PK[i];
+  PK=a.map(function(p){
+    var o=old[p.id];
+    if(o&&o.img){return Object.assign(p,{img:o.img,transparent:o.transparent,vx:o.vx,vy:o.vy,vw:o.vw,vh:o.vh})}
+    return p;
+  });
+  applyFrame();
+  renderThemes();
+  send("pack-thumbs");
+}
+function packImg(id,rawUrl){
+  for(var i=0;i<PK.length;i++){
+    if(PK[i].id==id){
+      (function(p){
+        processFrameImage(p,rawUrl,function(finalUrl,isTrans){
+          p.img=finalUrl;p.transparent=isTrans;
+          var thumb=$("fimg-"+p.id);if(thumb)thumb.src=finalUrl;
+          if(STATE.frame.id==p.id)applyFrame();
+        });
+      })(PK[i]);
+      return;
+    }
+  }
+}
+function fsState(on){document.body.classList.toggle("fs",on);if(!on)document.body.classList.remove("showfr")}
+document.addEventListener("keydown",function(e){if(e.key=="F9"){e.preventDefault();if(document.body.classList.contains("fs"))document.body.classList.toggle("showfr");else toggleFrame()}else if(e.key=="F11"){e.preventDefault();send("fs")}else if(e.key=="Escape"&&document.body.classList.contains("fs"))send("fs")});
+
 (function(){
-var grp=["PlayStation oficial","Temas PS4","Retro","Nintendo","Todos","Mis fondos"];
-window.filt=function(n){var c=document.querySelectorAll(".chip");for(var j=0;j<c.length;j++)c[j].className="chip"+(c[j].getAttribute("data-g")==n?" on":"")};
-var ch="";for(var w=0;w<grp.length;w++){ch+='<button class="chip" data-g="'+grp[w]+'" onclick="filt(this.getAttribute(\'data-g\'))">'+grp[w]+'</button>'}$("chips").innerHTML=ch;
-filt("Todos");$("cnt").textContent="0 fondos";
-window.sgSearch=function(){$("sgMsg").textContent="Búsqueda pendiente: falta conectar tu clave de SteamGridDB."};
 window.loadQ=function(){var q=STATE.quality||{};var m={q_res:"res",q_fps:"fps",q_br:"br",q_kbps:"kbps",q_codec:"codec",q_api:"api",q_sharp:"sharp"};for(var k in m){if(q[m[k]]!==undefined)$(k).value=q[m[k]]}$("q_hdr").checked=!!q.hdr};
 window.saveQ=function(){var hdr=$("q_hdr").checked,codec=$("q_codec").value;if(hdr&&codec!="h265"){$("qMsg").textContent="El HDR necesita H.265: cambia el códec o desactiva HDR.";return}var q={res:$("q_res").value,fps:$("q_fps").value,br:$("q_br").value,kbps:$("q_kbps").value||"0",codec:codec,api:$("q_api").value,sharp:$("q_sharp").value,hdr:hdr};send("quality:"+JSON.stringify(q));$("qMsg").textContent="Guardado. Se aplica en la próxima transmisión."};
 loadQ();
+$("updPre").checked=!!STATE.pre;
 var bs=document.querySelectorAll("nav button");for(var k=0;k<bs.length;k++){bs[k].onclick=(function(n){return function(){go(n.getAttribute("data-t"))}})(bs[k])}
 var has=STATE.account&&STATE.account.charAt(0)!="_";
 if(has){$("idVal").textContent=STATE.account;$("idBox").style.display="block";$("loginBtn").textContent="Iniciar sesión de nuevo";$("estado").textContent="conectada";$("estadoTxt").textContent="Tu Account-ID está guardado en este equipo."}
 else{$("estado").textContent="sin iniciar";$("estadoTxt").textContent="Aún no has iniciado sesión con PSN."}
 if(STATE.error&&STATE.error.charAt(0)!="_"){var e=$("err");e.style.display="block";e.textContent=STATE.error}
-if(STATE.bg&&STATE.bg.charAt(0)!="_")applyBg(STATE.bg);applyTheme(STATE.theme);go(STATE.tab);
+if(STATE.bg&&STATE.bg.charAt(0)!="_")applyBg(STATE.bg);
+applyThemeCss(findTheme(STATE.theme));
+renderThemes();
+go(STATE.tab);
+var q=STATE.quality||{};$("vq").textContent=(q.res||"1080")+"p · "+(q.fps||"60")+" FPS"+(q.hdr?" · HDR":"");
+applyFrame();
+send("theme-catalog");
+send("packs");
+send("local-wps");
+send("check-updates");
 })();
-
-var BF=[["none","Sin marco"],["fire","Nórdico / Fuego"],["neon","Neón Cyberpunk"],["ps","PlayStation Clásico"],["crt","Retro CRT"]],PK=[];
-var SYM={ps:["△","○","✕","□"],fire:["ᚦ","ᛉ","ᛟ","ᚱ"]};
-function drawFl(){var h="",i,a=BF.concat(PK.map(function(p){return[p.id,p.n+" ("+p.s+")"]}));for(i=0;i<a.length;i++)h+='<button class="chip'+(STATE.frame.id==a[i][0]?" on":"")+'" data-f="'+a[i][0]+'" onclick="pickFrame(this.getAttribute(\'data-f\'))">'+a[i][1]+'</button>';$("flist").innerHTML=h}
-function setTh(v){STATE.frame.th=+v;document.documentElement.style.setProperty("--th",v+"px")}
-function themeAcc(){return themeEntry()[4]}
-function applyFrame(){
-var f=STATE.frame,fr=$("fr"),im=$("frimg"),vd=$("vid"),user=f.id.indexOf("u-")==0,pk=null,i;
-if(user)for(i=0;i<PK.length;i++)if(PK[i].id==f.id)pk=PK[i];
-setAcc(pk&&pk.ac?pk.ac:themeAcc());
-var p=pk;
-if(p&&!p.img){if(!p.ask){p.ask=1;send("pack:"+p.id)}p=null}
-var show=f.on&&f.id!="none"&&(!user||p);
-fr.className="fr "+(show&&!user?"on f-"+f.id:"");
-im.style.display=show&&user?"block":"none";
-var sy=SYM[f.id]||["","","",""],c=fr.children;
-for(i=0;i<4;i++)c[i].textContent=sy[i];
-if(show&&user){im.src=p.img;vd.style.cssText="inset:auto;left:"+p.vx+"%;top:"+p.vy+"%;width:"+p.vw+"%;height:"+p.vh+"%"}else vd.style.cssText="";
-$("ftog").textContent="Marco: "+(f.on?"sí":"no")+" (F9)";$("fth").value=f.th;setTh(f.th);drawFl()}
-function pickFrame(id){STATE.frame.id=id;applyFrame();send("frame:"+id)}
-function toggleFrame(){STATE.frame.on=!STATE.frame.on;applyFrame();send("frame-on:"+(STATE.frame.on?1:0))}
-function showPacks(a){var old={};for(var i=0;i<PK.length;i++)old[PK[i].id]=PK[i];PK=a.map(function(p){return old[p.id]&&old[p.id].img?Object.assign(p,{img:old[p.id].img}):p});applyFrame()}
-function packImg(id,d){for(var i=0;i<PK.length;i++)if(PK[i].id==id)PK[i].img=d;applyFrame()}
-function fsState(on){document.body.classList.toggle("fs",on);if(!on)document.body.classList.remove("showfr")}
-document.addEventListener("keydown",function(e){if(e.key=="F9"){e.preventDefault();if(document.body.classList.contains("fs"))document.body.classList.toggle("showfr");else toggleFrame()}else if(e.key=="F11"){e.preventDefault();send("fs")}else if(e.key=="Escape"&&document.body.classList.contains("fs"))send("fs")});
-(function(){var q=STATE.quality||{};$("vq").textContent=(q.res||"1080")+"p · "+(q.fps||"60")+" FPS"+(q.hdr?" · HDR":"");applyFrame();send("packs")})();
 </script></body></html>
