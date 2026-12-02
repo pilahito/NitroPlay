@@ -26,28 +26,34 @@ ChiakiErrorCode android_chiaki_video_decoder_init(AndroidChiakiVideoDecoder *dec
 	return chiaki_mutex_init(&decoder->codec_mutex, false);
 }
 
+// Shutdown must not wait for the output worker while holding codec_mutex.
+// That worker also needs to inspect shutdown_output on decoder errors.
 static void kill_decoder(AndroidChiakiVideoDecoder *decoder)
 {
 	chiaki_mutex_lock(&decoder->codec_mutex);
+	if(!decoder->codec)
+	{
+		chiaki_mutex_unlock(&decoder->codec_mutex);
+		return;
+	}
 	decoder->shutdown_output = true;
-	ssize_t codec_buf_index = AMediaCodec_dequeueInputBuffer(decoder->codec, 1000);
-	if(codec_buf_index >= 0)
-	{
-		CHIAKI_LOGI(decoder->log, "Video Decoder sending EOS buffer");
-		AMediaCodec_queueInputBuffer(decoder->codec, (size_t)codec_buf_index, 0, 0, decoder->timestamp_cur++, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
-		AMediaCodec_stop(decoder->codec);
-		chiaki_mutex_unlock(&decoder->codec_mutex);
-		chiaki_thread_join(&decoder->output_thread, NULL);
-	}
-	else
-	{
-		CHIAKI_LOGE(decoder->log, "Failed to get input buffer for shutting down Video Decoder!");
-		AMediaCodec_stop(decoder->codec);
-		chiaki_mutex_unlock(&decoder->codec_mutex);
-	}
-	AMediaCodec_delete(decoder->codec);
+	AMediaCodec *codec = decoder->codec;
+	// Stop unblocks dequeueOutputBuffer; the worker exits on its next check.
+	AMediaCodec_stop(codec);
+	chiaki_mutex_unlock(&decoder->codec_mutex);
+
+	chiaki_thread_join(&decoder->output_thread, NULL);
+
+	chiaki_mutex_lock(&decoder->codec_mutex);
+	AMediaCodec_delete(codec);
 	decoder->codec = NULL;
+	if(decoder->window)
+	{
+		ANativeWindow_release(decoder->window);
+		decoder->window = NULL;
+	}
 	decoder->shutdown_output = false;
+	chiaki_mutex_unlock(&decoder->codec_mutex);
 }
 
 void android_chiaki_video_decoder_fini(AndroidChiakiVideoDecoder *decoder)
@@ -59,10 +65,9 @@ void android_chiaki_video_decoder_fini(AndroidChiakiVideoDecoder *decoder)
 
 void android_chiaki_video_decoder_set_surface(AndroidChiakiVideoDecoder *decoder, JNIEnv *env, jobject surface)
 {
-	chiaki_mutex_lock(&decoder->codec_mutex);
-
 	if(!surface)
 	{
+		// kill_decoder owns its lock; do not recurse on a non-recursive mutex.
 		if(decoder->codec)
 		{
 			kill_decoder(decoder);
@@ -70,15 +75,25 @@ void android_chiaki_video_decoder_set_surface(AndroidChiakiVideoDecoder *decoder
 		}
 		return;
 	}
+	chiaki_mutex_lock(&decoder->codec_mutex);
 
 	if(decoder->codec)
 	{
 #if __ANDROID_API__ >= 23
 		CHIAKI_LOGI(decoder->log, "Video decoder already initialized, swapping surface");
 		ANativeWindow *new_window = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
-		AMediaCodec_setOutputSurface(decoder->codec, new_window);
-		ANativeWindow_release(decoder->window);
-		decoder->window = new_window;
+		media_status_t swap_status = AMediaCodec_setOutputSurface(decoder->codec, new_window);
+		if(swap_status == AMEDIA_OK)
+		{
+			ANativeWindow_release(decoder->window);
+			decoder->window = new_window;
+		}
+		else
+		{
+			CHIAKI_LOGE(decoder->log, "AMediaCodec_setOutputSurface failed: %d", (int)swap_status);
+			if(new_window)
+				ANativeWindow_release(new_window);
+		}
 #else
 		CHIAKI_LOGE(decoder->log, "Video Decoder already initialized");
 #endif
@@ -192,10 +207,13 @@ static void *android_chiaki_video_decoder_output_thread_func(void *user)
 	while(1)
 	{
 		AMediaCodecBufferInfo info;
-		ssize_t status = AMediaCodec_dequeueOutputBuffer(decoder->codec, &info, -1);
+		// Bounded wait: teardown must never depend on an infinite MediaCodec dequeue.
+		ssize_t status = AMediaCodec_dequeueOutputBuffer(decoder->codec, &info, 100000);
 		if(status >= 0)
 		{
-			AMediaCodec_releaseOutputBuffer(decoder->codec, (size_t)status, info.size != 0);
+			media_status_t release_status = AMediaCodec_releaseOutputBuffer(decoder->codec, (size_t)status, info.size != 0);
+			if(release_status != AMEDIA_OK)
+				CHIAKI_LOGE(decoder->log, "Failed to render decoded frame: %d", (int)release_status);
 			if(info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM)
 			{
 				CHIAKI_LOGI(decoder->log, "AMediaCodec reported EOS");
