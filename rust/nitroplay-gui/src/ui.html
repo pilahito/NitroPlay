@@ -5,12 +5,13 @@
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden}
 body{font-family:"Segoe UI",sans-serif;color:#eef2ff;background-color:var(--bg);background-repeat:no-repeat;background-position:center;background-size:cover;background-attachment:fixed;transition:background-color .25s,color .2s}
-#veil{position:fixed;inset:0;background:rgba(0,0,0,0.45);display:none;pointer-events:none;z-index:0}
+#veil{position:fixed;inset:0;background:linear-gradient(100deg,rgba(0,0,0,.38),rgba(0,0,0,.14) 60%,rgba(0,0,0,.24));display:none;pointer-events:none;z-index:0}
 #app{display:flex;width:100%;height:100%;position:relative;z-index:1;overflow:hidden}
 aside{flex:0 0 240px;width:240px;min-width:240px;height:100%;background:var(--sidebar);padding:20px 16px 20px 20px;display:flex;flex-direction:column;gap:6px;border-right:1px solid var(--border);overflow-y:auto;transition:background .25s,border-color .25s}
 .logo{font-size:24px;font-weight:700;color:var(--accent);margin:0 4px 18px;letter-spacing:1px}
 nav button{width:100%;text-align:left;background:transparent;border:1px solid transparent;color:#d6def5;padding:11px 12px;border-radius:10px;font-size:15px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;white-space:nowrap;transition:background .15s,border-color .15s}
 nav button:hover{background:rgba(255,255,255,.08)}
+@media(max-height:650px){nav button{padding-top:7px;padding-bottom:7px}}
 nav button.on{background:var(--accent);color:var(--accent-fg);font-weight:600}
 main{flex:1 1 0%;min-width:0;height:100%;padding:28px 34px;overflow-y:auto}
 section{display:none}section.on{display:block}
@@ -63,16 +64,53 @@ pre.notes{white-space:pre-wrap;font-family:inherit;font-size:13px;color:#d6def5;
 body.fs:not(.showfr) .frimg{display:none!important}
 body.fs:not(.showfr) .vid{inset:0!important;left:0!important;top:0!important;width:100%!important;height:100%!important}
 body.fs .stage{position:fixed;inset:0;max-width:none;width:100vw;height:100vh;aspect-ratio:auto;margin:0;border-radius:0;z-index:99;border:0}
+#boot{position:fixed;inset:0;z-index:200;display:grid;place-items:center;padding:24px;
+background:radial-gradient(ellipse at 50% 45%,#152444 0%,#090e1b 63%);color:#eef2ff;text-align:center;
+opacity:1;transition:opacity .2s ease}
+#boot[hidden],#homeSessionLoading[hidden]{display:none!important}
+#boot.done{opacity:0;pointer-events:none}
+.boot-wrap{display:grid;justify-items:center;gap:12px}
+.boot-ring,.session-ring{display:inline-block;flex:none;border-radius:50%;
+border:2px solid rgba(151,184,255,.2);border-top-color:#a5d5ff;border-right-color:#6797ff;animation:np-spin .92s linear infinite}
+.boot-ring{width:53px;height:53px;border-width:3px;box-shadow:0 0 25px rgba(100,155,255,.17)}
+.session-ring{width:15px;height:15px;vertical-align:-2px;margin-left:8px}
+.boot-tag{margin-top:5px;color:#a6badc;font-size:10px;font-weight:700;letter-spacing:.27em;text-transform:uppercase}
+.boot-title{font-size:30px;font-weight:750;letter-spacing:.02em;line-height:1.15}
+#bootMsg{font-size:13px;color:#bac8e3}
+@keyframes np-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.boot-ring,.session-ring{animation:none}#boot{transition:none}}
 </style></head><body>
+<div id="boot" role="status" aria-live="polite">
+  <div class="boot-wrap"><span class="boot-ring" aria-hidden="true"></span><span class="boot-tag">Juego remoto</span><strong class="boot-title">NitroPlay</strong><span id="bootMsg">Preparando la interfaz…</span></div>
+</div>
+<script>
+var nitroBootStarted=Date.now();
+if(window.ipc&&window.ipc.postMessage)window.ipc.postMessage("boot-mounted");
+var nitroBootSlow=setTimeout(function(){var m=document.getElementById("bootMsg");if(m)m.textContent="La interfaz está tardando un poco más…";},8000);
+</script>
 <div id="veil"></div>
-<div id="app">
+<div id="app" inert>
 <aside><div class="logo">NitroPlay</div><nav>
-<button data-t="inicio">Inicio</button><button data-t="cuenta">Cuenta PSN</button><button data-t="consola">Consola</button><button data-t="temas">Temas</button><button data-t="marcos">Marcos</button><button data-t="calidad">HDR y calidad</button><button data-t="updates"><span>Novedades</span><span class="badge new" id="updBadge" style="display:none">Nueva</span></button>
+<button data-t="inicio">Inicio</button><button data-t="cuenta">Cuenta PSN</button><button data-t="consola">Consola</button><button data-t="config">Configuraciones</button><button data-t="mando">Mando</button><button data-t="temas">Temas</button><button data-t="marcos">Marcos</button><button data-t="updates"><span>Novedades</span><span class="badge new" id="updBadge" style="display:none">Nueva</span></button>
+<button data-t="about">Acerca de</button>
 </nav></aside>
 <main>
 <div id="err" class="err" style="display:none"></div>
 
 <section id="inicio"><h1>Bienvenido a NitroPlay</h1><p>Cliente de juego remoto en Rust para PS4 y PS5.</p>
+<div class="card" id="homeSessionCard" hidden>
+<b>Sesi&oacute;n remota</b> <span class="badge" id="homeSessionBadge">Desconectada</span><span id="homeSessionLoading" class="session-ring" hidden aria-hidden="true"></span>
+<p id="homeSessionMsg" class="small" role="status"></p>
+<div class="fila" id="homeSessionPinBox" style="display:none">
+<input id="homeSessPin" aria-label="PIN de usuario en consola" placeholder="PIN de usuario en consola">
+<button class="p" type="button" onclick="sendSessPin('homeSessPin')">Enviar PIN</button>
+</div>
+<div class="fila" id="homeSessionControls" style="display:none">
+<button type="button" class="p" onclick="send('stream-focus')">Ver ventana de v&iacute;deo</button>
+<button type="button" class="s" onclick="send('session-home')">Bot&oacute;n PS (Inicio)</button>
+<button type="button" class="s" onclick="send('stream-fs')">Pantalla completa (F11)</button>
+<button type="button" class="s" onclick="send('stream-frame-tog')">Marco (F9)</button>
+</div></div>
 <div class="card" id="homeQuickCard"><b>Tu consola</b><p id="homeQuickTxt" class="small">Buscando consola en tu red local...</p><div id="homeQuickBtns" class="fila"></div></div>
 <div class="card"><b>Tu cuenta</b><span class="badge" id="estado"></span><p id="estadoTxt"></p><button class="p" onclick="go('cuenta')">Ir a Cuenta PSN</button></div>
 <div class="card"><b>Tema y marco activos</b><p id="temaTxt"></p><p id="marcoHomeTxt" class="small"></p><div class="fila"><button class="p" onclick="go('temas')">Cambiar tema</button><button class="s" onclick="go('marcos')">Elegir marco</button></div></div>
@@ -105,7 +143,7 @@ body.fs .stage{position:fixed;inset:0;max-width:none;width:100vw;height:100vh;as
 <button class="s" onclick="send('session-bed')">Reposo consola</button>
 <button class="s" onclick="send('session-stop')">Desconectar</button>
 </div>
-<p class="small" style="margin-top:8px;opacity:.78">Controles en la ventana DX12: mando Xbox/XInput o teclado (WASD/IJKL sticks, flechas D-Pad, Enter/Espacio = X, Backspace/C = O, Q = Cuadrado, E = Triángulo, Z/V = L1/R1, 1/3 = L2/R2, M = Options, P = Botón PS).</p></div>
+<p class="small" style="margin-top:8px;opacity:.78">Controles en la ventana DX12: mando Xbox/XInput o teclado (WASD/IJKL sticks, flechas D-Pad, Enter/Espacio = X, Esc/Backspace/C = O, Q = Cuadrado, E = Triángulo, Z/V = L1/R1, 1/3 = L2/R2, M = Options, F7/F8 = marco anterior/siguiente, P = Botón PS).</p></div>
 
 <div class="card"><b>Consolas en tu red</b><p id="scanTxt">Pulsa buscar con la consola encendida o en reposo en la misma red.</p><button class="p" onclick="scan()">Buscar consolas</button><div id="cl"></div></div></section>
 
@@ -178,17 +216,7 @@ body.fs .stage{position:fixed;inset:0;max-width:none;width:100vw;height:100vh;as
 <div class="grid" id="flist"></div>
 </section>
 
-<section id="calidad"><h1>Calidad de transmisión</h1><p>Se guarda y se aplica a la próxima transmisión.</p>
-<div class="card"><div class="fila">
-<label>Resolución <select id="q_res"><option value="720">720p</option><option value="1080">1080p</option></select></label>
-<label>FPS <select id="q_fps"><option value="30">30</option><option value="60">60</option></select></label>
-<label>Bitrate <select id="q_br"><option value="auto">Automático</option><option value="manual">Manual</option></select></label>
-<label>kbps (manual) <input id="q_kbps" type="number" min="1000" max="50000" style="width:110px"></label>
-<label>Códec <select id="q_codec"><option value="h264">H.264</option><option value="h265">H.265 (HEVC)</option></select></label>
-<label>API de vídeo <select id="q_api"><option value="auto">Automático</option><option value="vulkan">Vulkan</option><option value="d3d11">DirectX 11</option></select></label>
-<label>Nitidez <select id="q_sharp"><option value="0">Apagada</option><option value="1">Baja</option><option value="2">Media</option><option value="3">Alta</option></select></label>
-<label><input type="checkbox" id="q_hdr"> HDR (requiere H.265)</label></div>
-<p class="small" id="qMsg"></p><button class="p" onclick="saveQ()">Guardar ajustes</button></div></section>
+
 
 <section id="updates"><h1>Actualizaciones y Novedades</h1>
 <p>Versión instalada: <code id="curVer">v__VER__</code> <span class="badge" id="updStatusBadge">Comprobando...</span></p>
@@ -211,7 +239,53 @@ body.fs .stage{position:fixed;inset:0;max-width:none;width:100vw;height:100vh;as
 </div>
 </div>
 <h2>Historial de novedades</h2>
+<div class="card">
+<h3>Desarrollo de NitroPlay</h3>
+<p>Consulta los cambios publicados, las versiones de prueba y los problemas conocidos. Una compilacion correcta no garantiza que el streaming este validado en todos los dispositivos.</p>
+<div class="fila">
+<button class="s" onclick="send('open-url:https://github.com/pilahito/NitroPlay/releases')">Historial de versiones</button>
+<button class="s" onclick="send('open-url:https://github.com/pilahito/NitroPlay/issues')">Problemas y sugerencias</button>
+</div></div>
 <div id="updNews"></div>
+</section>
+<section id="config"><h1>Configuraciones</h1>
+<p>Accesos a los ajustes disponibles en NitroPlay.</p>
+<h2>Calidad de transmisión</h2><p>Se guarda y se aplica a la próxima transmisión.</p>
+<div class="card"><div class="fila">
+<label>Resolución <select id="q_res"><option value="720">720p</option><option value="1080">1080p</option></select></label>
+<label>FPS <select id="q_fps"><option value="30">30</option><option value="60">60</option></select></label>
+<label>Bitrate <select id="q_br"><option value="auto">Automático</option><option value="manual">Manual</option></select></label>
+<label>kbps (manual) <input id="q_kbps" type="number" min="1000" max="50000" style="width:110px"></label>
+<label>Códec <select id="q_codec"><option value="h264">H.264</option><option value="h265">H.265 (HEVC)</option></select></label>
+<label>API de vídeo <select id="q_api" disabled><option value="dx12">DirectX 12 (activo)</option></select></label>
+<label>Color SDR <select id="q_color"><option value="auto">Automático</option><option value="natural">Natural</option><option value="vivid">Vivo</option></select></label>
+<label>Nitidez <select id="q_sharp"><option value="0">Apagada</option><option value="1">Baja</option><option value="2">Media</option><option value="3">Alta</option></select></label>
+<label><input type="checkbox" id="q_hdr"> Solicitar HDR (experimental, H.265)</label></div>
+<p class="small" id="qMsg"></p><button class="p" onclick="saveQ()">Guardar ajustes</button></div>
+<div class="card"><h2>Apariencia</h2><p>Personaliza los temas, fondos y marcos de la aplicaci&oacute;n.</p><div class="fila"><button class="s" type="button" onclick="go('temas')">Temas y fondos</button><button class="s" type="button" onclick="go('marcos')">Marcos</button></div></div>
+<div class="card"><h2>Consola y controles</h2><p>Vincula la consola, gestiona tu cuenta y consulta los controles de la sesi&oacute;n.</p><div class="fila"><button class="s" type="button" onclick="go('consola')">Consola</button><button class="s" type="button" onclick="go('cuenta')">Cuenta PSN</button><button class="s" type="button" onclick="go('mando')">Mando y teclado</button></div></div></section>
+
+<section id="mando"><h1>Mando</h1><p>Estos controles funcionan en la ventana de v&iacute;deo DX12.</p>
+<div class="card"><h2>Mando de juego</h2><p>Compatible con mandos Xbox y otros que Windows presenta como XInput. Un DualSense funciona si otra capa lo expone como XInput; NitroPlay Rust no lo detecta de forma nativa.</p></div>
+<div class="card"><h2>Teclado y rat&oacute;n</h2>
+<ul><li><b>Equis (X):</b> clic izquierdo, Enter o Espacio.</li><li><b>C&iacute;rculo:</b> Esc, Retroceso o C.</li><li><b>Cuadrado / Tri&aacute;ngulo:</b> Q / E.</li><li><b>Cruceta:</b> flechas. <b>Sticks:</b> WASD / IJKL.</li><li><b>L1 / R1:</b> Z / V. <b>L2 / R2:</b> 1 / 3.</li><li><b>Options:</b> M o Tab. <b>Share:</b> N. <b>Panel t&aacute;ctil:</b> T. <b>Bot&oacute;n PS:</b> P o Inicio.</li></ul></div>
+<div class="card"><h2>Atajos de v&iacute;deo</h2><p>F7 / F8: marco anterior o siguiente. F9: mostrar u ocultar el marco. F11: pantalla completa.</p><button class="s" type="button" onclick="go('inicio')">Volver a Inicio</button></div></section>
+
+<section id="about"><h1>Acerca de NitroPlay</h1>
+<p>Remote Play con identidad propia, desarrollado por Pilahito.</p>
+<div class="card"><h2>NitroPlay</h2><p>Version __VER__</p>
+<p>Motor Rust, personalizacion de marcos y fondos, y controles de juego remoto.</p>
+<div class="fila">
+<button class="p" onclick="send('open-url:https://pilahito.org/')">Web oficial</button>
+<button class="s" onclick="send('open-url:https://e-z.bio/pilahito')">Redes y apoyo</button>
+<button class="s" onclick="go('updates')">Actualizaciones y novedades</button>
+</div><p class="small">pilahito.org / e-z.bio/pilahito</p>
+<h2>Apoya el desarrollo</h2>
+<div class="fila">
+<button class="s" aria-label="Ko-fi: enlaces de apoyo" onclick="send('open-url:https://e-z.bio/pilahito')"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" style="vertical-align:middle;margin-right:8px"><rect width="24" height="24" rx="6" fill="#ff5e5b"/><path d="M4 7h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V7zm13 1h2a2 2 0 0 1 0 4h-2" fill="white" stroke="white" stroke-width="1.5"/><path d="M10.5 14.8 7.8 12a1.8 1.8 0 0 1 2.7-2.3 1.8 1.8 0 0 1 2.7 2.3z" fill="#ff5e5b"/></svg>Ko-fi / enlaces de apoyo</button>
+<button class="s" aria-label="Donar mediante PayPal" onclick="send('open-url:https://paypal.me/pilahito')"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" style="vertical-align:middle;margin-right:8px"><rect width="24" height="24" rx="6" fill="#ffffff"/><path fill="#003087" d="M7 4h7c4 0 5 2 4.5 5-0.6 3.4-3 5-6 5H10l-1 6H5z"/><path fill="#009cde" d="M11 8h5c4 0 4.5 2 4 4.5-.6 3-2.5 4.5-5.5 4.5H13l-.7 4h-4z"/></svg>PayPal</button>
+</div><p class="small">Las donaciones son voluntarias. Los enlaces se abren en el navegador.</p>
+<p>Desarrollo de NitroPlay: Pilahito. Proyecto independiente, no afiliado a Sony Interactive Entertainment.</p></div>
 </section>
 </main></div>
 <script>
@@ -283,7 +357,7 @@ function setThemeWp(id,dataUrl){
       if(img){img.src=dataUrl;img.style.display="block"}
       if(fall)fall.style.display="none";
       if(dl)dl.style.display="none";
-      if(STATE.theme==id&&!BG_CLEARED&&!CUSTOM_BG&&!document.body.style.backgroundImage)applyBg(dataUrl);
+      if(STATE.theme==id&&!BG_CLEARED&&!CUSTOM_BG)applyBg(dataUrl);
       updateThemeTabCounts();
       return;
     }
@@ -364,7 +438,25 @@ function pickThemeWithFrame(id){
   }
   renderThemes();
 }
-function go(t){STATE.tab=t;var s=document.querySelectorAll("section");for(var i=0;i<s.length;i++)s[i].className=(s[i].id==t?"on":"");var b=document.querySelectorAll("nav button");for(var j=0;j<b.length;j++)b[j].className=(b[j].getAttribute("data-t")==t?"on":"")}
+var NAV_HISTORY=[];
+function go(t,remember){
+  if(t==="calidad")t="config";
+  var target=document.getElementById(t);
+  if(!target||target.tagName!=="SECTION")return false;
+  if(remember!==false&&t!==STATE.tab&&document.getElementById(STATE.tab)){
+    NAV_HISTORY.push(STATE.tab);
+    if(NAV_HISTORY.length>64)NAV_HISTORY.shift();
+  }
+  STATE.tab=t;
+  var s=document.querySelectorAll("section");for(var i=0;i<s.length;i++)s[i].className=(s[i].id===t?"on":"");
+  var b=document.querySelectorAll("nav button");for(var j=0;j<b.length;j++)b[j].className=(b[j].getAttribute("data-t")===t?"on":"");
+  return true;
+}
+function goBack(){
+  if(NAV_HISTORY.length)return go(NAV_HISTORY.pop(),false);
+  if(STATE.tab!=="inicio")return go("inicio",false);
+  return false;
+}
 function login(){send("login")}
 window.link=function(ip,kind){var v=$("pin").value,t=$("pinTxt");if(v.length!=8){t.textContent="Escribe primero el PIN de 8 dígitos.";return}t.textContent="Vinculando con "+ip+"...";send("reg:"+ip+"|"+kind+"|"+v)};
 window.regDone=function(ok,msg){$("pinTxt").textContent=msg;if(ok){$("pin").value="";send("scan")}};
@@ -374,11 +466,20 @@ window.wakeupDone=function(ip,ok,code,label,msg){
   var b=$("st-"+ip);if(b){b.textContent=label+" ("+code+")";b.className="badge "+(ok?"ready":"standby")}
   var btn=$("wakebtn-"+ip);if(btn&&ok)btn.style.display="none";
 };
-function connectConsole(ip){go("consola");send("connect:"+ip)}
-function sendSessPin(){var v=$("sessPin").value.trim();if(!v)return;send("session-pin:"+v);$("sessPin").value=""}
+function connectConsole(ip,keepHome){
+  if(!keepHome)go("consola");
+  else showSession({state:"connecting",msg:"Conectando..."});
+  send("connect:"+ip);
+}
+function sendSessPin(id){var input=$(id||"sessPin"),v=input.value.trim();if(!v)return;send("session-pin:"+v);input.value=""}
 function showSession(s){
   var b=$("sessBadge"),m=$("sessMsg"),meta=$("sessMeta"),pin=$("sessPinBox"),ctrls=$("sessCtrls");
   m.textContent=s.msg||"";
+  $("homeSessionCard").hidden=["connected","connecting","pin","error"].indexOf(s.state)<0;
+  $("homeSessionMsg").textContent=m.textContent;
+  $("homeSessionLoading").hidden=s.state!=="connecting";
+  $("homeSessionControls").style.display=s.state==="connected"?"flex":"none";
+  $("homeSessionPinBox").style.display=s.state==="pin"?"flex":"none";
   if(s.state=="connected"){
     b.textContent="En sesión";b.className="badge ready";
     meta.style.display="block";meta.textContent="ID de sesión: "+(s.session_id||"-")+" · Heartbeats: "+(s.heartbeats||0);
@@ -396,6 +497,8 @@ function showSession(s){
     b.textContent="Desconectada";b.className="badge";
     meta.style.display="none";pin.style.display="none";ctrls.style.display="none";
   }
+  $("homeSessionBadge").textContent=b.textContent;
+  $("homeSessionBadge").className=b.className;
 }
 window.importDone=function(ok,msg){
   $("impMsg").textContent=msg;
@@ -420,7 +523,7 @@ function showConsoles(a){
     if(i===0&&qt){
       qt.innerHTML='<b>'+esc(c.n||"Consola")+'</b> ('+esc(c.t)+') · <code>'+esc(c.ip)+'</code> <span class="badge '+cls+'">'+esc(c.s)+' ('+esc(c.code)+')</span>';
       if(c.reg){
-        qHtml='<button class="p" onclick="connectConsole(\''+esc(c.ip)+'\')">Conectar y ver pantalla</button><button class="s" onclick="go(\'consola\')">Abrir Consola</button>';
+        qHtml='<button class="p" onclick="connectConsole(\''+esc(c.ip)+'\',true)">Conectar y ver pantalla</button><button class="s" onclick="go(\'consola\')">Abrir Consola</button>';
       }else{
         qHtml='<button class="p" onclick="go(\'consola\')">Vincular consola</button>';
       }
@@ -705,6 +808,12 @@ function applyFrame(){
   drawFl();
 }
 function pickFrame(id){STATE.frame.id=id;applyFrame();send("frame:"+id)}
+function cycleFrame(direction){
+  if((direction!==1&&direction!==-1)||!PK.length)return;
+  var idx=PK.findIndex(function(p){return p.id===STATE.frame.id});
+  var next=idx<0?(direction>0?0:PK.length-1):(idx+direction+PK.length)%PK.length;
+  if(PK[next].id!==STATE.frame.id)pickFrame(PK[next].id);
+}
 function toggleFrame(){STATE.frame.on=!STATE.frame.on;applyFrame();send("frame-on:"+(STATE.frame.on?1:0))}
 function showPacks(a){
   var old={};for(var i=0;i<PK.length;i++)old[PK[i].id]=PK[i];
@@ -732,11 +841,24 @@ function packImg(id,rawUrl){
   }
 }
 function fsState(on){document.body.classList.toggle("fs",on);if(!on)document.body.classList.remove("showfr")}
-document.addEventListener("keydown",function(e){if(e.key=="F9"){e.preventDefault();if(document.body.classList.contains("fs"))document.body.classList.toggle("showfr");else toggleFrame()}else if(e.key=="F11"){e.preventDefault();send("fs")}else if(e.key=="Escape"&&document.body.classList.contains("fs"))send("fs")});
+document.addEventListener("keydown",function(e){
+  if(e.key==="F7"||e.key==="F8"){
+    if(!e.defaultPrevented&&!e.isComposing&&!e.repeat){e.preventDefault();cycleFrame(e.key==="F7"?-1:1)}
+    return;
+  }
+  if(e.key==="F9"){e.preventDefault();if(document.body.classList.contains("fs"))document.body.classList.toggle("showfr");else toggleFrame();return}
+  if(e.key==="F11"){e.preventDefault();send("fs");return}
+  if(e.key!=="Escape"||e.defaultPrevented||e.isComposing||e.repeat)return;
+  var target=e.target;
+  if(target&&typeof target.closest==="function"&&target.closest("select, dialog[open]"))return;
+  e.preventDefault();
+  if(document.body.classList.contains("fs")){send("fs");return}
+  goBack();
+});
 
 (function(){
-window.loadQ=function(){var q=STATE.quality||{};var m={q_res:"res",q_fps:"fps",q_br:"br",q_kbps:"kbps",q_codec:"codec",q_api:"api",q_sharp:"sharp"};for(var k in m){if(q[m[k]]!==undefined)$(k).value=q[m[k]]}$("q_hdr").checked=!!q.hdr};
-window.saveQ=function(){var hdr=$("q_hdr").checked,codec=$("q_codec").value;if(hdr&&codec!="h265"){$("qMsg").textContent="El HDR necesita H.265: cambia el códec o desactiva HDR.";return}var q={res:$("q_res").value,fps:$("q_fps").value,br:$("q_br").value,kbps:$("q_kbps").value||"0",codec:codec,api:$("q_api").value,sharp:$("q_sharp").value,hdr:hdr};send("quality:"+JSON.stringify(q));$("qMsg").textContent="Guardado. Se aplica en la próxima transmisión."};
+window.loadQ=function(){var q=STATE.quality||{};var m={q_res:"res",q_fps:"fps",q_br:"br",q_kbps:"kbps",q_codec:"codec",q_sharp:"sharp",q_color:"color"};for(var k in m){if(q[m[k]]!==undefined)$(k).value=q[m[k]]}$("q_hdr").checked=!!q.hdr};
+window.saveQ=function(){var hdr=$("q_hdr").checked,codec=$("q_codec").value;if(hdr&&codec!="h265"){$("qMsg").textContent="El HDR necesita H.265: cambia el códec o desactiva HDR.";return}var q={res:$("q_res").value,fps:$("q_fps").value,br:$("q_br").value,kbps:$("q_kbps").value||"0",codec:codec,api:$("q_api").value,sharp:$("q_sharp").value,color:$("q_color").value,hdr:hdr};send("quality:"+JSON.stringify(q));$("qMsg").textContent="Guardado. Se aplica en la próxima transmisión."};
 loadQ();
 $("updPre").checked=!!STATE.pre;
 var bs=document.querySelectorAll("nav button");for(var k=0;k<bs.length;k++){bs[k].onclick=(function(n){return function(){go(n.getAttribute("data-t"))}})(bs[k])}
@@ -755,5 +877,12 @@ send("packs");
 send("local-wps");
 send("check-updates");
 scan();
+clearTimeout(nitroBootSlow);
+setTimeout(function(){
+  var boot=$("boot");
+  boot.classList.add("done");
+  $("app").removeAttribute("inert");
+  setTimeout(function(){boot.hidden=true},200);
+},Math.max(0,320-(Date.now()-nitroBootStarted)));
 })();
 </script></body></html>

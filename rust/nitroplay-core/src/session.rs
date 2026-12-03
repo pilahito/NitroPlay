@@ -94,7 +94,7 @@ impl VideoProfile {
             width: 1920,
             height: 1080,
             max_fps: 60,
-            bitrate_kbps: 15000,
+            bitrate_kbps: 25000,
             codec,
         }
     }

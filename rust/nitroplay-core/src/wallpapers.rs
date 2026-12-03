@@ -1142,6 +1142,10 @@ pub fn theme_wallpaper_path(fondos_dir: &Path, id: &str) -> PathBuf {
 
 /// Busca un fondo de tema ya guardado (`<id>.jpg` o variantes de extension).
 pub fn existing_theme_wallpaper(fondos_dir: &Path, id: &str) -> Option<PathBuf> {
+    let upgraded = fondos_dir.join(format!("{id}.hd.jpg"));
+    if upgraded.is_file() {
+        return Some(upgraded);
+    }
     for ext in ["jpg", "jpeg", "png", "webp"] {
         let p = fondos_dir.join(format!("{id}.{ext}"));
         if p.is_file() {
@@ -1176,9 +1180,17 @@ pub fn wallhaven_search_url(query: &str) -> String {
     )
 }
 
+fn is_desktop_hd(bytes: &[u8]) -> bool {
+    image_dimensions(bytes).is_some_and(|(w, h)| w >= 1920 && h >= 1080 && w > h)
+}
+
+pub fn theme_wallpaper_needs_upgrade(path: &Path) -> bool {
+    std::fs::read(path).map_or(true, |bytes| !is_desktop_hd(&bytes))
+}
+
 fn write_atomic_image(dest: &Path, bytes: &[u8]) -> Result<(), String> {
-    if !is_image(bytes) {
-        return Err("el recurso descargado no es una imagen válida".into());
+    if !is_image(bytes) || !is_desktop_hd(bytes) {
+        return Err("el recurso descargado no es un fondo horizontal de al menos 1920×1080".into());
     }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -1250,7 +1262,11 @@ pub fn download_theme_wallpaper(
     entry: &ThemeCatalogEntry,
     fondos_dir: &Path,
 ) -> Result<PathBuf, ProviderError> {
-    let dest = theme_wallpaper_path(fondos_dir, entry.id);
+    let dest = match existing_theme_wallpaper(fondos_dir, entry.id) {
+        Some(existing) if !theme_wallpaper_needs_upgrade(&existing) => return Ok(existing),
+        Some(_) => fondos_dir.join(format!("{}.hd.jpg", entry.id)),
+        None => theme_wallpaper_path(fondos_dir, entry.id),
+    };
     let steam_err = match try_steam_art(http, entry.query, &dest) {
         Ok(()) => return Ok(dest),
         Err(e) => e,
@@ -1521,8 +1537,8 @@ mod tests {
             Ok(r#"{"total":1,"items":[{"id":2322010,"name":"God of War Ragnarök"}]}"#.into()),
         );
         let [hero, bg, header] = steam_art_urls(2322010);
-        // library_hero da 404, page_bg da HTML invalido, header devuelve 200 valido
-        http.bytes_by_url.insert(hero, Err(HttpError::Status(404)));
+        // Steam devuelve un banner válido, pero no es un fondo Full HD.
+        http.bytes_by_url.insert(hero, Ok(minimal_jpeg(1920, 620)));
         http.bytes_by_url.insert(bg, Ok(b"<html>not found</html>".to_vec()));
         let expected_jpg = minimal_jpeg(1920, 1080);
         http.bytes_by_url.insert(header, Ok(expected_jpg.clone()));
@@ -1530,8 +1546,16 @@ mod tests {
         let path = download_theme_wallpaper(&http, gow, &dir).unwrap();
         assert_eq!(path, dir.join("god-of-war.jpg"));
         assert_eq!(std::fs::read(&path).unwrap(), expected_jpg);
-        assert_eq!(existing_theme_wallpaper(&dir, "god-of-war"), Some(path));
+        assert_eq!(existing_theme_wallpaper(&dir, "god-of-war").as_deref(), Some(path.as_path()));
         assert_eq!(http.calls.get(), 4); // storesearch + 3 URLs hasta acertar header.jpg
+
+        let original = minimal_jpeg(1920, 620);
+        std::fs::write(&path, &original).unwrap();
+        assert!(theme_wallpaper_needs_upgrade(&path));
+        let upgraded = download_theme_wallpaper(&http, gow, &dir).unwrap();
+        assert_eq!(upgraded, dir.join("god-of-war.hd.jpg"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(existing_theme_wallpaper(&dir, gow.id), Some(upgraded));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1557,6 +1581,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), expected_jpg);
 
         // Si ambos fallan, el error explica Steam y Wallhaven (codigo HTTP incluido)
+        std::fs::remove_file(&path).unwrap();
         let mut http_err = MockHttp::new();
         http_err.texts.insert(steam_storesearch_url(zelda.query), Ok(r#"{"items":[]}"#.into()));
         http_err.texts.insert(wallhaven_search_url(zelda.query), Err(HttpError::Status(429)));

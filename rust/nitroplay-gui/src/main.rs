@@ -30,7 +30,8 @@ use nitroplay_core::updater::{
 };
 use nitroplay_core::wallpapers::{
     download_theme_wallpaper, existing_theme_wallpaper, fetch_cached, is_image, list_local,
-    provider_by_id, theme_by_id, ProviderError, Target, WallpaperItem, THEME_CATALOG,
+    provider_by_id, theme_by_id, theme_wallpaper_needs_upgrade, ProviderError, Target,
+    WallpaperItem, THEME_CATALOG,
 };
 use psn_account::{
     account_id_base64, basic_auth_header, code_from_redirect_url, login_url, parse_access_token,
@@ -91,6 +92,7 @@ enum UiEvent {
     StreamVideoFrame(video_decoder::Nv12Frame),
     RefreshStreamFrame,
     FocusStreamWindow,
+    ShowMainWindow,
     ToggleStreamFullscreen,
     ToggleStreamFrame,
     CloseStreamWindow,
@@ -371,6 +373,7 @@ fn read_theme_wallpaper_data_url(fondos_dir: &Path, id: &str) -> Option<String> 
 fn spawn_theme_downloads(
     proxy: &tao::event_loop::EventLoopProxy<UiEvent>,
     active_flag: &Arc<AtomicBool>,
+    upgrade_existing: bool,
 ) {
     let Some(fondos_dir) = wallpapers_dir() else {
         return;
@@ -389,7 +392,10 @@ fn spawn_theme_downloads(
     std::thread::spawn(move || {
         let missing: Vec<_> = THEME_CATALOG
             .iter()
-            .filter(|t| existing_theme_wallpaper(&fondos_dir, t.id).is_none())
+            .filter(|t| match existing_theme_wallpaper(&fondos_dir, t.id) {
+                None => true,
+                Some(path) => upgrade_existing && theme_wallpaper_needs_upgrade(&path),
+            })
             .collect();
         if missing.is_empty() {
             let _ = p.send_event(UiEvent::ThemeDlStatus(format!(
@@ -459,7 +465,11 @@ fn download_single_theme(id: &str, proxy: &tao::event_loop::EventLoopProxy<UiEve
     std::thread::spawn(move || {
         if let Some(d) = read_theme_wallpaper_data_url(&fondos_dir, entry.id) {
             let _ = p.send_event(UiEvent::ThemeWp(entry.id.to_string(), d));
-            return;
+            if existing_theme_wallpaper(&fondos_dir, entry.id)
+                .is_some_and(|path| !theme_wallpaper_needs_upgrade(&path))
+            {
+                return;
+            }
         }
         let _ = p.send_event(UiEvent::ThemeDlStatus(format!(
             "Descargando fondo HD de {}...",
@@ -1034,6 +1044,22 @@ fn session_config_from_saved(ip: &str) -> Result<SessionConfig, String> {
     Ok(cfg)
 }
 
+fn video_color_preference() -> String {
+    let q = get_key("quality")
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    if q.get("hdr").and_then(|v| v.as_bool()).unwrap_or(false)
+        && q.get("codec").and_then(|v| v.as_str()) == Some("h265")
+    {
+        return "natural".into(); // no aplicar un realce SDR a una señal solicitada como HDR
+    }
+    match q.get("color").and_then(|v| v.as_str()) {
+        Some("natural") => "natural",
+        Some("vivid") => "vivid",
+        _ => "auto",
+    }.into()
+}
+
 fn sharpness_from_config() -> f32 {
     let q = get_key("quality")
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -1122,8 +1148,14 @@ fn spawn_takion_worker(
         let mut cur_h = cfg.video.height;
         let mut saved_header: Option<Vec<u8>> = None;
         let mut sent_header_with_idr = false;
-        let mut fps_frames = 0u64;
+        let mut configured = false;
+        let mut video_received = 0u64;
+        let mut video_decoded = 0u64;
+        let mut video_queued = 0u64;
+        let mut decode_errors = 0u64;
+        let mut last_decode_error = None::<String>;
         let mut fps_tick = Instant::now();
+        let mut stats_log_tick = Instant::now();
 
         while !stop_flag.load(Ordering::Relaxed) {
             match takion.events.recv_timeout(Duration::from_millis(12)) {
@@ -1166,12 +1198,17 @@ fn spawn_takion_worker(
                     log_line(&format!("VideoConfig {width}x{height} {codec:?} header={}B", header_annex_b.len()));
                     match video_decoder::MfVideoDecoder::new(codec, width, height) {
                         Ok(mut dec) => {
-                            if !header_annex_b.is_empty() {
-                                let _ = dec.decode_annex_b(&header_annex_b);
-                                saved_header = Some(header_annex_b);
-                                sent_header_with_idr = false;
+                            saved_header = (!header_annex_b.is_empty()).then_some(header_annex_b);
+                            sent_header_with_idr = false;
+                            if let Some(ref hdr) = saved_header {
+                                let _ = dec.decode_annex_b(hdr);
                             }
                             decoder = Some(dec);
+                            if !configured {
+                                configured = true;
+                                fps_tick = Instant::now();
+                                stats_log_tick = Instant::now();
+                            }
                         }
                         Err(e) => {
                             let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
@@ -1190,6 +1227,12 @@ fn spawn_takion_worker(
                     annex_b,
                     ..
                 }) => {
+                    video_received += 1;
+                    if !configured {
+                        configured = true;
+                        fps_tick = Instant::now();
+                        stats_log_tick = Instant::now();
+                    }
                     if decoder.is_none() {
                         match video_decoder::MfVideoDecoder::new(cur_codec, cur_w, cur_h) {
                             Ok(mut dec) => {
@@ -1230,37 +1273,24 @@ fn spawn_takion_worker(
                     };
                     match decoded {
                         Ok(frames) => {
+                            video_decoded += frames.len() as u64;
                             if let Some(last) = frames.into_iter().last() {
-                                fps_frames += 1;
                                 if queued_frames.load(Ordering::Relaxed) < 3 {
                                     queued_frames.fetch_add(1, Ordering::SeqCst);
-                                    let _ = proxy.send_event(UiEvent::StreamVideoFrame(last));
+                                    if proxy.send_event(UiEvent::StreamVideoFrame(last)).is_ok() {
+                                        video_queued += 1;
+                                    } else {
+                                        let _ = queued_frames.fetch_update(
+                                            Ordering::SeqCst, Ordering::SeqCst,
+                                            |n| Some(n.saturating_sub(1)),
+                                        );
+                                    }
                                 }
-                            }
-                            if fps_tick.elapsed() >= Duration::from_secs(1) {
-                                let secs = fps_tick.elapsed().as_secs_f32().max(0.1);
-                                let fps = (fps_frames as f32 / secs).round() as u32;
-                                let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
-                                    "connected",
-                                    &format!(
-                                        "Streaming {cur_w}x{cur_h} · {fps} FPS (wgpu DX12)"
-                                    ),
-                                    &session_id,
-                                    false,
-                                    fps_frames,
-                                )));
-                                fps_frames = 0;
-                                fps_tick = Instant::now();
                             }
                         }
                         Err(e) => {
-                            let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
-                                "error",
-                                &format!("Error decodificando vídeo: {e}"),
-                                &session_id,
-                                false,
-                                0,
-                            )));
+                            decode_errors += 1;
+                            last_decode_error = Some(e);
                         }
                     }
                 }
@@ -1287,6 +1317,42 @@ fn spawn_takion_worker(
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+
+            // Compare network delivery, decoding and render submissions even if no video arrives.
+            let elapsed = fps_tick.elapsed();
+            if configured && elapsed >= Duration::from_secs(1) {
+                let per_sec = |n: u64| (n as f64 / elapsed.as_secs_f64()).round() as u64;
+                let input_fps = per_sec(video_received);
+                let decoded_fps = per_sec(video_decoded);
+                let queued_fps = per_sec(video_queued);
+                let status = format!(
+                    "Vídeo {cur_w}x{cur_h} · {input_fps} FPS recibidos / {decoded_fps} decodificados / {queued_fps} enviados a pantalla"
+                );
+                let (state, status) = if let Some(ref error) = last_decode_error {
+                    ("error", format!("{status} · Error de decodificación: {error}"))
+                } else {
+                    ("connected", status)
+                };
+                if stats_log_tick.elapsed() >= Duration::from_secs(5) {
+                    log_line(&format!(
+                        "Video stats: {cur_w}x{cur_h} {cur_codec:?} input={input_fps}fps decode={decoded_fps}fps enqueue={queued_fps}fps dropped={} decode_errors={decode_errors}",
+                        video_decoded.saturating_sub(video_queued),
+                    ));
+                    if let Some(ref error) = last_decode_error {
+                        log_line(&format!("MFT decoder: {error}"));
+                    }
+                    stats_log_tick = Instant::now();
+                }
+                let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
+                    state, &status, &session_id, false, 0,
+                )));
+                video_received = 0;
+                video_decoded = 0;
+                video_queued = 0;
+                decode_errors = 0;
+                last_decode_error = None;
+                fps_tick = Instant::now();
             }
         }
 
@@ -1442,6 +1508,7 @@ fn main() {
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("NitroPlay")
+        .with_visible(false)
         .with_maximized(true)
         .with_window_icon(make_icon())
         .build(&event_loop)
@@ -1467,6 +1534,7 @@ fn main() {
     let dl_themes_flag = Arc::clone(&theme_dl_active);
 
     let webview = WebViewBuilder::new()
+        .with_background_color((9, 14, 27, 255))
         .with_html(render("inicio", None))
         .with_navigation_handler(move |url: String| {
             if url.starts_with(REDIRECT_URI) {
@@ -1479,7 +1547,9 @@ fn main() {
         })
         .with_ipc_handler(move |req| {
             let msg: &str = req.body();
-            if msg == "login" {
+            if msg == "boot-mounted" {
+                let _ = ipc_proxy.send_event(UiEvent::ShowMainWindow);
+            } else if msg == "login" {
                 let _ = ipc_proxy.send_event(UiEvent::Login);
             } else if msg == "scan" {
                 let p = ipc_proxy.clone();
@@ -2042,10 +2112,10 @@ fn main() {
                             }
                         }
                     }
-                    spawn_theme_downloads(&p, &flag);
+                    spawn_theme_downloads(&p, &flag, false);
                 });
             } else if msg == "download-themes" {
-                spawn_theme_downloads(&ipc_proxy, &dl_themes_flag);
+                spawn_theme_downloads(&ipc_proxy, &dl_themes_flag, true);
             } else if let Some(id) = msg.strip_prefix("theme-wp:") {
                 if valid_theme(id) {
                     download_single_theme(id, &ipc_proxy);
@@ -2060,6 +2130,13 @@ fn main() {
         .build(&window)
         .unwrap();
 
+    // Show the shell even if WebView fails to send its startup message.
+    let show_fallback = proxy.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(4));
+        let _ = show_fallback.send_event(UiEvent::ShowMainWindow);
+    });
+
     let sess_exit = Arc::clone(&active_session);
     let stream_stop_exit = Arc::clone(&active_stream_stop);
     let ctrl_exit = Arc::clone(&active_controller);
@@ -2069,6 +2146,7 @@ fn main() {
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
+            Event::UserEvent(UiEvent::ShowMainWindow) => window.set_visible(true),
             Event::UserEvent(UiEvent::OpenStreamWindow {
                 width,
                 height,
@@ -2294,9 +2372,27 @@ fn main() {
                                 sw.resize(sz.width, sz.height);
                             }
                         }
+                        WindowEvent::MouseInput { state, button: tao::event::MouseButton::Left, .. } => {
+                            if let Some(ref mut sw) = stream_win {
+                                let st = sw.keyboard.handle_primary_mouse(state);
+                                if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() {
+                                    ctrl.set_state(st);
+                                }
+                            }
+                        }
+                        WindowEvent::Focused(false) => {
+                            if let Some(st) = stream_win.as_mut().and_then(|sw| sw.keyboard.release_all()) {
+                                if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() {
+                                    ctrl.set_state(st);
+                                }
+                            }
+                        }
                         WindowEvent::KeyboardInput { event: kev, .. } => {
                             if let Some(ref mut sw) = stream_win {
                                 match sw.keyboard.handle_key(kev.physical_key, kev.state) {
+                                    stream_window::StreamKeyAction::CycleFrame(direction) => {
+                                        let _ = webview.evaluate_script(&format!("cycleFrame({direction})"));
+                                    }
                                     stream_window::StreamKeyAction::ToggleFrame => {
                                         let on = sw.toggle_frame();
                                         if sw.window.fullscreen().is_none() {
@@ -2305,9 +2401,6 @@ fn main() {
                                     }
                                     stream_window::StreamKeyAction::ToggleFullscreen => {
                                         sw.toggle_fullscreen();
-                                    }
-                                    stream_window::StreamKeyAction::ExitFullscreen => {
-                                        sw.exit_fullscreen();
                                     }
                                     stream_window::StreamKeyAction::ControllerChanged(st) => {
                                         if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() {
@@ -2412,6 +2505,23 @@ console-192.168.0.23=ps5|9047483B3DE1|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|bbbbbbbbb
                             };
                             for f in frames {
                                 if nv12_ok == 0 {
+                                    let w = f.width as usize;
+                                    let h = f.height as usize;
+                                    if w % 2 == 0 && h % 2 == 0 && f.y_plane.len() >= w*h && f.uv_plane.len() >= w*h/2 {
+                                        let mut rgb = Vec::with_capacity(w*h*3);
+                                        for row in 0..h {
+                                            for col in 0..w {
+                                                let y = (f.y_plane[row*w+col] as f32 - 16.0)*1.164;
+                                                let i = (row/2)*w + (col/2)*2;
+                                                let u = f.uv_plane[i] as f32 - 128.0;
+                                                let v = f.uv_plane[i+1] as f32 - 128.0;
+                                                rgb.extend_from_slice(&[(y+1.793*v).clamp(0.0,255.0) as u8,(y-0.213*u-0.533*v).clamp(0.0,255.0) as u8,(y+2.112*u).clamp(0.0,255.0) as u8]);
+                                            }
+                                        }
+                                        let path = nitro_dir().unwrap().join("ps5-test-capture.png");
+                                        image::save_buffer(path, &rgb, f.width, f.height, image::ColorType::Rgb8).expect("Guardar captura");
+                                        println!("CAPTURA REAL GUARDADA");
+                                    }
                                     let non_black = f.y_plane.iter().any(|&p| p > 20);
                                     println!("PRIMER FRAME NV12 DECODIFICADO: {}x{} (contenido_visible={non_black})", f.width, f.height);
                                 }

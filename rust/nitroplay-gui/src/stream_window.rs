@@ -29,6 +29,7 @@ const NV12_WGSL: &str = r#"
 struct Uniforms {
     rect: vec4<f32>,
     params: vec4<f32>, // x: tex_w, y: tex_h, z: sharpness, w: is_srgb_surface
+    color: vec4<f32>, // x: midtone gamma, y: saturation, z: local contrast
 }
 
 @group(0) @binding(0) var t_y: texture_2d<f32>;
@@ -75,23 +76,38 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let s = textureSample(t_y, s_lin, clamp(in.uv + vec2<f32>(0.0,  dy), vec2<f32>(0.0), vec2<f32>(1.0))).r;
         let w = textureSample(t_y, s_lin, clamp(in.uv + vec2<f32>(-dx, 0.0), vec2<f32>(0.0), vec2<f32>(1.0))).r;
         let e = textureSample(t_y, s_lin, clamp(in.uv + vec2<f32>( dx, 0.0), vec2<f32>(0.0), vec2<f32>(1.0))).r;
-        let edge = 4.0 * y - (n + s + w + e);
-        y = clamp(y + edge * u.params.z * 0.45, 0.0, 1.0);
+        // Refuerzo local conservador: evita amplificar bandas en zonas casi planas.
+        let lo = min(y, min(min(n, s), min(w, e)));
+        let hi = max(y, max(max(n, s), max(w, e)));
+        let contrast = hi - lo;
+        let gain = smoothstep(0.012, 0.085, contrast);
+        let correction = (y - (n + s + w + e) * 0.25) * u.params.z * 0.55 * gain;
+        let halo_limit = min(0.025, contrast * 0.10);
+        y = clamp(y + clamp(correction, -halo_limit, halo_limit), 0.0, 1.0);
     }
 
     let uv_sample = textureSample(t_uv, s_lin, in.uv).rg;
     let cy = max(y - (16.0 / 255.0), 0.0) * 1.16438356;
-    let cb = uv_sample.x - 0.5;
-    let cr = uv_sample.y - 0.5;
+    let cb = uv_sample.x - (128.0 / 255.0);
+    let cr = uv_sample.y - (128.0 / 255.0);
 
-    let r_s = clamp(cy + 1.59602678 * cr, 0.0, 1.0);
-    let g_s = clamp(cy - 0.39176229 * cb - 0.81296765 * cr, 0.0, 1.0);
-    let b_s = clamp(cy + 2.01723214 * cb, 0.0, 1.0);
+    // BT.709 is the SDR HD fallback; keep BT.601 for legacy SD profiles.
+    let sd = vec4<f32>(1.59602678, 0.39176229, 0.81296765, 2.01723214);
+    let hd = vec4<f32>(1.79274107, 0.21324861, 0.53290933, 2.11240179);
+    let matrix = select(sd, hd, u.params.y >= 720.0);
+    let r_s = clamp(cy + matrix.x * cr, 0.0, 1.0);
+    let g_s = clamp(cy - matrix.y * cb - matrix.z * cr, 0.0, 1.0);
+    let b_s = clamp(cy + matrix.w * cb, 0.0, 1.0);
 
+    let rgb = vec3<f32>(r_s, g_s, b_s);
+    let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let lift = pow(luma, u.color.x);
+    let contrast = (lift - 0.5) * (lift * (1.0 - lift)) * u.color.z;
+    let adjusted = clamp(vec3<f32>(lift + contrast) + (rgb - vec3<f32>(luma)) * u.color.y, vec3<f32>(0.0), vec3<f32>(1.0));
     if u.params.w > 0.5 {
-        return vec4<f32>(srgb_to_linear_ch(r_s), srgb_to_linear_ch(g_s), srgb_to_linear_ch(b_s), 1.0);
+        return vec4<f32>(srgb_to_linear_ch(adjusted.r), srgb_to_linear_ch(adjusted.g), srgb_to_linear_ch(adjusted.b), 1.0);
     }
-    return vec4<f32>(r_s, g_s, b_s, 1.0);
+    return vec4<f32>(adjusted, 1.0);
 }
 "#;
 
@@ -294,6 +310,30 @@ pub fn compute_composition_rects(
     }
 }
 
+fn pack_video_uniform(rect: [f32; 4], sample: [f32; 4], color: [f32; 4]) -> [u8; 48] {
+    let mut out = [0; 48];
+    out[..32].copy_from_slice(&pack_two_vec4(rect, sample));
+    for (i, value) in color.iter().enumerate() {
+        out[32 + i * 4..36 + i * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    out
+}
+
+fn video_color_profile(vendor: u32, mode: &str) -> (&'static str, [f32; 4]) {
+    let gpu = match vendor {
+        0x10de => "NVIDIA",
+        0x1002 | 0x1022 => "AMD",
+        0x8086 => "Intel",
+        _ => "Genérica",
+    };
+    let color = match mode {
+        "natural" => [1.0, 1.0, 0.0, 0.0],
+        "vivid" => [0.86, 1.17, 0.16, 0.0],
+        _ => [0.94, 1.06, 0.08, 0.0],
+    };
+    (gpu, color)
+}
+
 fn pack_two_vec4(a: [f32; 4], b: [f32; 4]) -> [u8; 32] {
     let mut out = [0u8; 32];
     for (i, v) in a.into_iter().chain(b).enumerate() {
@@ -336,6 +376,7 @@ pub struct Dx12StreamRenderer {
     overlay: Option<OverlayResources>,
     has_video_frame: bool,
     sharpness: f32,
+    video_color: [f32; 4],
 }
 
 impl Dx12StreamRenderer {
@@ -424,7 +465,7 @@ impl Dx12StreamRenderer {
 
         let nv12_ubo = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nv12-ubo"),
-            size: 32,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -489,6 +530,9 @@ impl Dx12StreamRenderer {
         let vh = video_h.max(64) & !1;
         let nv12_tex = create_nv12_textures(&device, &queue, &nv12_bgl, &sampler, &nv12_ubo, vw, vh);
 
+        let color_mode = crate::video_color_preference();
+        let (vendor, video_color) = video_color_profile(info.vendor, &color_mode);
+        crate::log_line(&format!("Color de vídeo DX12: {vendor}, modo {color_mode} (shader NitroPlay)"));
         let mut renderer = Self {
             _instance: instance,
             surface,
@@ -507,6 +551,7 @@ impl Dx12StreamRenderer {
             overlay: None,
             has_video_frame: false,
             sharpness,
+            video_color,
         };
         if let Some(spec) = frame_overlay {
             renderer.set_frame_overlay(Some(spec));
@@ -658,7 +703,7 @@ impl Dx12StreamRenderer {
             show_frame,
         );
         let srgb_flag = if self.is_srgb_surface { 1.0 } else { 0.0 };
-        let nv12_data = pack_two_vec4(
+        let nv12_data = pack_video_uniform(
             video_rect,
             [
                 self.nv12_tex.width as f32,
@@ -666,6 +711,7 @@ impl Dx12StreamRenderer {
                 self.sharpness,
                 srgb_flag,
             ],
+            self.video_color,
         );
         self.queue.write_buffer(&self.nv12_ubo, 0, &nv12_data);
 
@@ -914,14 +960,15 @@ fn create_nv12_textures(
 
 pub enum StreamKeyAction {
     ControllerChanged(ControllerState),
+    CycleFrame(i8),
     ToggleFrame,
     ToggleFullscreen,
-    ExitFullscreen,
 }
 
 #[derive(Default)]
 pub struct KeyboardController {
     held: HashSet<KeyCode>,
+    mouse_cross: bool,
 }
 
 impl KeyboardController {
@@ -929,9 +976,10 @@ impl KeyboardController {
         let pressed = state == ElementState::Pressed;
         if pressed {
             match code {
+                KeyCode::F7 if self.held.insert(code) => return StreamKeyAction::CycleFrame(-1),
+                KeyCode::F8 if self.held.insert(code) => return StreamKeyAction::CycleFrame(1),
                 KeyCode::F9 => return StreamKeyAction::ToggleFrame,
                 KeyCode::F11 => return StreamKeyAction::ToggleFullscreen,
-                KeyCode::Escape => return StreamKeyAction::ExitFullscreen,
                 _ => {
                     self.held.insert(code);
                 }
@@ -942,14 +990,28 @@ impl KeyboardController {
         StreamKeyAction::ControllerChanged(self.to_controller_state())
     }
 
+    pub fn handle_primary_mouse(&mut self, state: ElementState) -> ControllerState {
+        self.mouse_cross = state == ElementState::Pressed;
+        self.to_controller_state()
+    }
+
+    pub fn release_all(&mut self) -> Option<ControllerState> {
+        if self.held.is_empty() && !self.mouse_cross {
+            return None;
+        }
+        self.held.clear();
+        self.mouse_cross = false;
+        Some(self.to_controller_state())
+    }
+
     pub fn to_controller_state(&self) -> ControllerState {
         let mut st = ControllerState::default();
         let has = |k: KeyCode| self.held.contains(&k);
 
-        if has(KeyCode::Enter) || has(KeyCode::Space) {
+        if self.mouse_cross || has(KeyCode::Enter) || has(KeyCode::Space) {
             st.buttons |= btn::CROSS;
         }
-        if has(KeyCode::Backspace) || has(KeyCode::KeyC) {
+        if has(KeyCode::Backspace) || has(KeyCode::KeyC) || has(KeyCode::Escape) {
             st.buttons |= btn::CIRCLE;
         }
         if has(KeyCode::KeyQ) {
@@ -1269,6 +1331,56 @@ mod tests {
     }
 
     #[test]
+    fn primary_click_maps_to_cross_without_sticking_or_clearing_enter() {
+        let mut kb = KeyboardController::default();
+        assert_ne!(kb.handle_primary_mouse(ElementState::Pressed).buttons & btn::CROSS, 0);
+        assert_eq!(kb.handle_primary_mouse(ElementState::Released).buttons & btn::CROSS, 0);
+        kb.handle_key(KeyCode::Enter, ElementState::Pressed);
+        kb.handle_primary_mouse(ElementState::Pressed);
+        assert_ne!(kb.handle_primary_mouse(ElementState::Released).buttons & btn::CROSS, 0);
+        kb.handle_primary_mouse(ElementState::Pressed);
+        assert!(matches!(kb.handle_key(KeyCode::Enter, ElementState::Released), StreamKeyAction::ControllerChanged(st) if (st.buttons & btn::CROSS) != 0));
+        assert_eq!(kb.release_all().unwrap().buttons & btn::CROSS, 0);
+        assert!(kb.release_all().is_none());
+    }
+
+    #[test]
+    fn f7_f8_cycle_frames_once_per_press_without_changing_controller() {
+        let mut kb = KeyboardController::default();
+        assert!(matches!(kb.handle_key(KeyCode::F7, ElementState::Pressed), StreamKeyAction::CycleFrame(-1)));
+        assert!(matches!(kb.handle_key(KeyCode::F7, ElementState::Pressed), StreamKeyAction::ControllerChanged(st) if st.buttons == 0));
+        kb.handle_key(KeyCode::F7, ElementState::Released);
+        assert!(matches!(kb.handle_key(KeyCode::F7, ElementState::Pressed), StreamKeyAction::CycleFrame(-1)));
+        assert!(matches!(kb.handle_key(KeyCode::F8, ElementState::Pressed), StreamKeyAction::CycleFrame(1)));
+        assert!(matches!(kb.handle_key(KeyCode::F9, ElementState::Pressed), StreamKeyAction::ToggleFrame));
+        assert!(matches!(kb.handle_key(KeyCode::F11, ElementState::Pressed), StreamKeyAction::ToggleFullscreen));
+    }
+
+    #[test]
+    fn escape_sends_and_releases_circle_without_touching_other_buttons() {
+        let mut kb = KeyboardController::default();
+        kb.handle_key(KeyCode::Enter, ElementState::Pressed);
+        assert!(matches!(
+            kb.handle_key(KeyCode::Escape, ElementState::Pressed),
+            StreamKeyAction::ControllerChanged(st) if (st.buttons & btn::CIRCLE) != 0 && (st.buttons & btn::CROSS) != 0
+        ));
+        assert!(matches!(
+            kb.handle_key(KeyCode::Escape, ElementState::Released),
+            StreamKeyAction::ControllerChanged(st) if (st.buttons & btn::CIRCLE) == 0 && (st.buttons & btn::CROSS) != 0
+        ));
+        kb.handle_key(KeyCode::Backspace, ElementState::Pressed);
+        kb.handle_key(KeyCode::Escape, ElementState::Pressed);
+        assert!(matches!(
+            kb.handle_key(KeyCode::Escape, ElementState::Released),
+            StreamKeyAction::ControllerChanged(st) if (st.buttons & btn::CIRCLE) != 0
+        ));
+        assert!(matches!(
+            kb.handle_key(KeyCode::F11, ElementState::Pressed),
+            StreamKeyAction::ToggleFullscreen
+        ));
+    }
+
+    #[test]
     fn instancia_wgpu_solo_dx12() {
         let inst = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
@@ -1312,11 +1424,12 @@ mod tests {
         });
         let ubo = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test-ubo"),
-            size: 32,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(&ubo, 0, &pack_two_vec4([0.0, 0.0, 1.0, 1.0], [64.0, 64.0, 0.5, 1.0]));
+        let (_, color) = video_color_profile(adapter.get_info().vendor, "vivid");
+        queue.write_buffer(&ubo, 0, &pack_video_uniform([0.0, 0.0, 1.0, 1.0], [64.0, 64.0, 0.5, 1.0], color));
 
         let nv12_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,

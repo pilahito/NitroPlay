@@ -344,16 +344,17 @@ pub fn wakeup_with(
         if remaining.is_zero() {
             break;
         }
+        if last_wakeup.elapsed() >= Duration::from_secs(2) {
+            udp.send_to(wake_pkt.as_bytes(), target).map_err(net_err)?;
+            last_wakeup = Instant::now();
+        }
         let step_wait = remaining.min(poll_interval);
         if let Some(c) = probe_console(&udp, target, g, step_wait)? {
             state = state.transition(c.state);
             match state {
                 ConsoleState::Standby => {
                     first_observed_standby = true;
-                    if last_wakeup.elapsed() >= Duration::from_secs(1) {
-                        udp.send_to(wake_pkt.as_bytes(), target).map_err(net_err)?;
-                        last_wakeup = Instant::now();
-                    }
+
                 }
                 ConsoleState::Ready => {
                     return Ok(WakeupResult {
@@ -378,7 +379,7 @@ pub fn wakeup_with(
     }
 }
 
-/// Despierta una consola por IP y espera hasta 25s a que pase de `620 Server Standby` a `200 Ok`.
+/// Despierta una consola por IP y espera hasta 45s a que pase de `620 Server Standby` a `200 Ok`.
 pub fn wakeup(console_ip: &str, g: Generation, user_credential: u64) -> Result<WakeupResult, WakeupError> {
     let ip: IpAddr = console_ip.trim().parse().map_err(|_| WakeupError::InvalidHost)?;
     wakeup_with(
@@ -386,7 +387,7 @@ pub fn wakeup(console_ip: &str, g: Generation, user_credential: u64) -> Result<W
         port(g),
         g,
         user_credential,
-        Duration::from_secs(25),
+        Duration::from_secs(45),
         Duration::from_millis(500),
     )
 }
