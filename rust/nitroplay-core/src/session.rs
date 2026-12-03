@@ -25,6 +25,7 @@ const OS_TYPE: &[u8] = b"Win10.0.0\0";
 const REASON_INVALID_PSN_ID: u32 = 0x8010_8b02;
 const REASON_REGIST_FAILED: u32 = 0x8010_8b09;
 const REASON_IN_USE: u32 = 0x8010_8b10;
+const REASON_IN_USE_ALT: u32 = 0x8010_8b13;
 const REASON_RP_VERSION: u32 = 0x8010_8b11;
 const REASON_CRASH: u32 = 0x8010_8b15;
 
@@ -485,12 +486,19 @@ fn request_session_once(addr: SocketAddr, host: &str, target: Target, cfg: &Sess
         .and_then(|r| u32::from_str_radix(r.trim().trim_start_matches("0x"), 16).ok());
     let server_ver = find("RP-Version").map(str::to_string);
     match reason {
-        Some(REASON_IN_USE) => Err(SessionError::InUse),
+        Some(REASON_IN_USE) | Some(REASON_IN_USE_ALT) => Err(SessionError::InUse),
         Some(REASON_CRASH) => Err(SessionError::ConsoleCrash),
         Some(REASON_REGIST_FAILED) => Err(SessionError::RegistFailed),
         Some(REASON_INVALID_PSN_ID) => Err(SessionError::InvalidPsnId),
         Some(REASON_RP_VERSION) => Err(SessionError::VersionMismatch(server_ver.unwrap_or_default())),
-        _ if server_ver.is_some() => Err(SessionError::VersionMismatch(server_ver.unwrap())),
+        // Solo es "version incompatible" si la consola anuncia una version distinta de la enviada;
+        // las consolas incluyen RP-Version en todas sus respuestas, aunque el rechazo sea por otro motivo.
+        _ if server_ver
+            .as_deref()
+            .is_some_and(|v| v.trim() != NitroPlayProtocol::rp_version(target)) =>
+        {
+            Err(SessionError::VersionMismatch(server_ver.unwrap()))
+        }
         _ => Err(SessionError::Rejected { status, reason }),
     }
 }
@@ -573,10 +581,22 @@ fn parse_session_id_payload(payload: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(body).into_owned())
 }
 
+fn fallback_session_id() -> Result<String, SessionError> {
+    let mut rnd = [0u8; 48];
+    getrandom::getrandom(&mut rnd).map_err(|e| SessionError::Network(e.to_string()))?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1);
+    Ok(format!("{secs}{}", base64_encode(&rnd)))
+}
+
 /// Sesion activa de NitroPlay (control cifrado en vivo).
 pub struct NitroPlaySession {
     pub target: Target,
     pub session_id: String,
+    cfg: SessionConfig,
+    crypt: RpCrypt,
     cmd_tx: mpsc::Sender<CtrlCommand>,
     event_rx: mpsc::Receiver<SessionEvent>,
     stop_flag: Arc<AtomicBool>,
@@ -591,6 +611,7 @@ impl NitroPlaySession {
 
         let (target, nonce) = request_session_with_retries(addr, &cfg.host, cfg)?;
         let crypt = RpCrypt::init_auth(target, &nonce, &cfg.rp_key);
+        let crypt_for_session = crypt.clone();
         let did = NitroPlayProtocol::generate_did()?;
 
         let mut tcp = connect_tcp(addr, cfg.timeout)?;
@@ -620,6 +641,7 @@ impl NitroPlaySession {
         let stop_flag = Arc::new(AtomicBool::new(false));
 
         let mut session_id = String::new();
+        let mut saw_pin_req = false;
         let wait_deadline = std::time::Instant::now() + cfg.timeout;
         while std::time::Instant::now() < wait_deadline {
             let mut hdr = [0u8; 8];
@@ -651,6 +673,7 @@ impl NitroPlaySession {
                             }
                         }
                         CTRL_MSG_LOGIN_PIN_REQ => {
+                            saw_pin_req = true;
                             let _ = event_tx.send(SessionEvent::LoginPinRequired { pin_incorrect: false });
                             break;
                         }
@@ -665,6 +688,16 @@ impl NitroPlaySession {
                     continue;
                 }
                 Err(e) => return Err(map_io_err(e)),
+            }
+        }
+        if session_id.is_empty() && !saw_pin_req {
+            if let Ok(fb) = fallback_session_id() {
+                session_id = fb;
+                send_enable_features(&mut tcp, &crypt, &mut local_counter, cfg)?;
+                let _ = event_tx.send(SessionEvent::Connected {
+                    session_id: session_id.clone(),
+                    target,
+                });
             }
         }
 
@@ -781,11 +814,33 @@ impl NitroPlaySession {
         Ok(Self {
             target,
             session_id,
+            cfg: cfg.clone(),
+            crypt: crypt_for_session,
             cmd_tx,
             event_rx,
             stop_flag,
             worker: Some(worker),
         })
+    }
+
+    /// Abre la sesion de streaming UDP/9296 (Takion + ECDH + GKCrypt + Video/Audio/Feedback).
+    pub fn start_takion_stream(
+        &self,
+        session_id_override: Option<&str>,
+    ) -> Result<crate::takion::TakionStreamSession, String> {
+        let sid = session_id_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.session_id.as_str());
+        if sid.is_empty() {
+            return Err("Aún no hay session_id activo (¿falta introducir PIN en la consola?).".into());
+        }
+        crate::takion::TakionStreamSession::start(
+            self.cfg.clone(),
+            self.target,
+            sid.to_string(),
+            self.crypt.clone(),
+        )
     }
 
     pub fn try_recv_event(&self) -> Option<SessionEvent> {

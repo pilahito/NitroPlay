@@ -73,6 +73,7 @@ body.fs .stage{position:fixed;inset:0;max-width:none;width:100vw;height:100vh;as
 <div id="err" class="err" style="display:none"></div>
 
 <section id="inicio"><h1>Bienvenido a NitroPlay</h1><p>Cliente de juego remoto en Rust para PS4 y PS5.</p>
+<div class="card" id="homeQuickCard"><b>Tu consola</b><p id="homeQuickTxt" class="small">Buscando consola en tu red local...</p><div id="homeQuickBtns" class="fila"></div></div>
 <div class="card"><b>Tu cuenta</b><span class="badge" id="estado"></span><p id="estadoTxt"></p><button class="p" onclick="go('cuenta')">Ir a Cuenta PSN</button></div>
 <div class="card"><b>Tema y marco activos</b><p id="temaTxt"></p><p id="marcoHomeTxt" class="small"></p><div class="fila"><button class="p" onclick="go('temas')">Cambiar tema</button><button class="s" onclick="go('marcos')">Elegir marco</button></div></div>
 <div class="card" id="homeUpdCard" style="display:none"><b>Actualización disponible</b><p id="homeUpdTxt"></p><button class="p" onclick="go('updates')">Ver novedades y actualizar</button></div></section>
@@ -97,10 +98,14 @@ body.fs .stage{position:fixed;inset:0;max-width:none;width:100vw;height:100vh;as
 <button class="p" onclick="sendSessPin()">Enviar PIN</button>
 </div>
 <div id="sessCtrls" class="fila" style="display:none">
-<button class="p" onclick="send('session-home')">Botón PS (Inicio)</button>
+<button class="p" onclick="send('stream-focus')">Ver ventana de vídeo</button>
+<button class="s" onclick="send('stream-fs')">Pantalla completa (F11)</button>
+<button class="s" onclick="send('stream-frame-tog')">Marco (F9)</button>
+<button class="s" onclick="send('session-home')">Botón PS (Inicio)</button>
 <button class="s" onclick="send('session-bed')">Reposo consola</button>
 <button class="s" onclick="send('session-stop')">Desconectar</button>
-</div></div>
+</div>
+<p class="small" style="margin-top:8px;opacity:.78">Controles en la ventana DX12: mando Xbox/XInput o teclado (WASD/IJKL sticks, flechas D-Pad, Enter/Espacio = X, Backspace/C = O, Q = Cuadrado, E = Triángulo, Z/V = L1/R1, 1/3 = L2/R2, M = Options, P = Botón PS).</p></div>
 
 <div class="card"><b>Consolas en tu red</b><p id="scanTxt">Pulsa buscar con la consola encendida o en reposo en la misma red.</p><button class="p" onclick="scan()">Buscar consolas</button><div id="cl"></div></div></section>
 
@@ -369,7 +374,7 @@ window.wakeupDone=function(ip,ok,code,label,msg){
   var b=$("st-"+ip);if(b){b.textContent=label+" ("+code+")";b.className="badge "+(ok?"ready":"standby")}
   var btn=$("wakebtn-"+ip);if(btn&&ok)btn.style.display="none";
 };
-function connectConsole(ip){send("connect:"+ip)}
+function connectConsole(ip){go("consola");send("connect:"+ip)}
 function sendSessPin(){var v=$("sessPin").value.trim();if(!v)return;send("session-pin:"+v);$("sessPin").value=""}
 function showSession(s){
   var b=$("sessBadge"),m=$("sessMsg"),meta=$("sessMeta"),pin=$("sessPinBox"),ctrls=$("sessCtrls");
@@ -400,11 +405,26 @@ window.importDone=function(ok,msg){
 };
 function scan(){$("scanTxt").textContent="Buscando consolas (unos 4 segundos)...";send("scan")}
 function showConsoles(a){
-  var t=$("scanTxt"),l=$("cl"),h="";
-  if(!a.length){t.textContent="No encontré consolas. Comprueba que está encendida (o en reposo) y en la misma red.";l.innerHTML="";return}
+  var t=$("scanTxt"),l=$("cl"),qt=$("homeQuickTxt"),qb=$("homeQuickBtns"),h="";
+  if(!a.length){
+    t.textContent="No encontré consolas. Comprueba que está encendida (o en reposo) y en la misma red.";
+    l.innerHTML="";
+    if(qt)qt.textContent="Ninguna consola detectada en esta red todavía.";
+    if(qb)qb.innerHTML='<button class="s" onclick="scan()">Buscar consolas</button>';
+    return;
+  }
   t.textContent="Encontradas: "+a.length+".";
+  var qHtml="";
   for(var i=0;i<a.length;i++){
     var c=a[i],k=/PS5/i.test(c.t)?"ps5":"ps4",cls=c.st=="ready"?"ready":(c.st=="standby"?"standby":"");
+    if(i===0&&qt){
+      qt.innerHTML='<b>'+esc(c.n||"Consola")+'</b> ('+esc(c.t)+') · <code>'+esc(c.ip)+'</code> <span class="badge '+cls+'">'+esc(c.s)+' ('+esc(c.code)+')</span>';
+      if(c.reg){
+        qHtml='<button class="p" onclick="connectConsole(\''+esc(c.ip)+'\')">Conectar y ver pantalla</button><button class="s" onclick="go(\'consola\')">Abrir Consola</button>';
+      }else{
+        qHtml='<button class="p" onclick="go(\'consola\')">Vincular consola</button>';
+      }
+    }
     h+='<div class="card"><b>'+esc(c.n||"Consola")+'</b> <span class="badge">'+esc(c.t)+'</span> ';
     h+='<span id="st-'+esc(c.ip)+'" class="badge '+cls+'">'+esc(c.s)+' ('+esc(c.code)+')</span>';
     h+='<p>Dirección: <code>'+esc(c.ip)+'</code>'+(c.reg?' · <span class="small">Vinculada</span>':'')+'</p>';
@@ -421,6 +441,7 @@ function showConsoles(a){
     h+='</div><p class="small" id="wake-'+esc(c.ip)+'"></p></div>';
   }
   l.innerHTML=h;
+  if(qb)qb.innerHTML=qHtml;
 }
 function applyBg(d){
   var b=document.body.style;
@@ -733,5 +754,6 @@ send("theme-catalog");
 send("packs");
 send("local-wps");
 send("check-updates");
+scan();
 })();
 </script></body></html>

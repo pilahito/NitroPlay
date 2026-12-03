@@ -4,8 +4,13 @@
 //! y se calcula el Account-ID. Todo en Rust (wry + tao).
 #![windows_subsystem = "windows"]
 
+#[cfg(windows)]
+mod stream_window;
+#[cfg(windows)]
+mod video_decoder;
+
 use nitroplay_core::discovery::{
-    scan_lan, user_credential_from_regist_key, wakeup, ConsoleState, Generation,
+    scan_lan_with_targets, user_credential_from_regist_key, wakeup, ConsoleState, Generation,
 };
 use nitroplay_core::net::UreqHttp;
 use nitroplay_core::pack::{
@@ -18,6 +23,7 @@ use nitroplay_core::session::{
     ConsoleBackend, NitroPlaySession, PlayStationBackend, SessionConfig, SessionEvent, VideoCodec,
     VideoProfile,
 };
+use nitroplay_core::takion::{ControllerHandle, StreamEvent, TakionStreamSession};
 use nitroplay_core::updater::{
     check as check_updates, download_asset, fetch_checksums, windows_update_script, Platform,
     Release,
@@ -35,10 +41,10 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    mpsc, Arc, Mutex,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
@@ -76,6 +82,18 @@ enum UiEvent {
     ThemeWp(String, String),
     ThemeWpErr(String, String),
     ThemeDlStatus(String),
+    OpenStreamWindow {
+        width: u32,
+        height: u32,
+        title: String,
+        sharpness: f32,
+    },
+    StreamVideoFrame(video_decoder::Nv12Frame),
+    RefreshStreamFrame,
+    FocusStreamWindow,
+    ToggleStreamFullscreen,
+    ToggleStreamFrame,
+    CloseStreamWindow,
 }
 
 /// Solo "none" es integrado: todos los marcos visuales son PNG reales de `marcos/<id>/frame.png` o packs `.zip`.
@@ -828,8 +846,80 @@ fn make_icon() -> Option<Icon> {
     Icon::from_rgba(include_bytes!("icon-256.rgba").to_vec(), 256, 256).ok()
 }
 
+fn saved_console_ips() -> Vec<IpAddr> {
+    let Some(path) = config_path() else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .filter_map(|(k, _)| k.strip_prefix("console-"))
+        .filter(|rest| !rest.starts_with("id-"))
+        .filter_map(|ip_s| ip_s.trim().parse::<IpAddr>().ok())
+        .collect()
+}
+
+/// Busca una consola guardada en memoria por `host_id` o IP (resuelve cambios de IP por DHCP).
+fn lookup_saved_console_entry(
+    config_text: &str,
+    ip: &str,
+    host_id: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let parse_kv = |key: &str| -> Option<String> {
+        config_text
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+
+    let hid = host_id
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(|h| h.to_ascii_lowercase());
+    if let Some(ref id_low) = hid {
+        if let Some(v) = parse_kv(&format!("console-id-{id_low}")) {
+            return Some((v, Some(id_low.clone())));
+        }
+    }
+    if let Some(v) = parse_kv(&format!("console-{ip}")) {
+        let mac = v
+            .split('|')
+            .nth(1)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(|m| m.to_ascii_lowercase());
+        return Some((v, mac));
+    }
+    let id_target = hid.as_deref()?;
+    for line in config_text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        if !k.trim().starts_with("console-") {
+            continue;
+        }
+        let val = v.trim();
+        let Some(mac) = val.split('|').nth(1) else { continue };
+        if mac.trim().eq_ignore_ascii_case(id_target) {
+            return Some((val.to_string(), Some(id_target.to_string())));
+        }
+    }
+    None
+}
+
+/// Busca el registro guardado por IP o por `host_id` (resuelve cambios de IP por DHCP del router).
+fn find_saved_console(ip: &str, host_id: Option<&str>) -> Option<String> {
+    let path = config_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let (val, mac_opt) = lookup_saved_console_entry(&text, ip, host_id)?;
+    set_key(&format!("console-{ip}"), &val);
+    if let Some(mac) = mac_opt {
+        set_key(&format!("console-id-{mac}"), &val);
+    }
+    Some(val)
+}
+
 fn consoles_json() -> String {
-    let list = scan_lan(Duration::from_secs(4));
+    let extra = saved_console_ips();
+    let list = scan_lan_with_targets(Duration::from_secs(4), &extra);
     let items: Vec<serde_json::Value> = list
         .into_iter()
         .map(|d| {
@@ -838,7 +928,7 @@ fn consoles_json() -> String {
                 ConsoleState::Standby => "standby",
                 ConsoleState::Unknown => "unknown",
             };
-            let registered = get_key(&format!("console-{}", d.ip)).is_some();
+            let registered = find_saved_console(&d.ip, Some(&d.console.host_id)).is_some();
             json!({
                 "n": d.console.name,
                 "ip": d.ip,
@@ -855,7 +945,7 @@ fn consoles_json() -> String {
 }
 
 fn wakeup_saved_console(ip: &str) -> Result<(String, String, String), String> {
-    let saved = get_key(&format!("console-{ip}")).ok_or_else(|| {
+    let saved = find_saved_console(ip, None).ok_or_else(|| {
         "Esta consola aún no está vinculada en este PC. Vincúlala primero con el PIN de 8 dígitos.".to_string()
     })?;
     let parts: Vec<&str> = saved.split('|').collect();
@@ -892,11 +982,14 @@ fn video_profile_from_config() -> VideoProfile {
         .unwrap_or_else(|| json!({}));
     let hdr = q.get("hdr").and_then(|v| v.as_bool()).unwrap_or(false);
     let codec_str = q.get("codec").and_then(|v| v.as_str()).unwrap_or("h264");
-    let codec = match (codec_str, hdr) {
+    let mut codec = match (codec_str, hdr) {
         ("h265", true) => VideoCodec::H265Hdr,
         ("h265", false) => VideoCodec::H265,
         _ => VideoCodec::H264,
     };
+    if codec != VideoCodec::H264 && !video_decoder::MfVideoDecoder::supports_codec(codec) {
+        codec = VideoCodec::H264;
+    }
     let res = q.get("res").and_then(|v| v.as_str()).unwrap_or("1080");
     let mut prof = if res == "720" {
         VideoProfile::preset_720p60(codec)
@@ -920,7 +1013,7 @@ fn video_profile_from_config() -> VideoProfile {
 }
 
 fn session_config_from_saved(ip: &str) -> Result<SessionConfig, String> {
-    let saved = get_key(&format!("console-{ip}")).ok_or_else(|| {
+    let saved = find_saved_console(ip, None).ok_or_else(|| {
         "Esta consola aún no está vinculada en este PC. Vincúlala primero con el PIN de 8 dígitos.".to_string()
     })?;
     let parts: Vec<&str> = saved.split('|').collect();
@@ -939,6 +1032,269 @@ fn session_config_from_saved(ip: &str) -> Result<SessionConfig, String> {
     let mut cfg = SessionConfig::new(ip, is_ps5, rp_regist_key, rp_key);
     cfg.video = video_profile_from_config();
     Ok(cfg)
+}
+
+fn sharpness_from_config() -> f32 {
+    let q = get_key("quality")
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    match q.get("sharp").and_then(|v| v.as_str()).unwrap_or("0") {
+        "1" => 0.35,
+        "2" => 0.65,
+        "3" => 1.0,
+        _ => 0.0,
+    }
+}
+
+fn active_frame_overlay() -> (bool, Option<stream_window::FrameOverlaySpec>) {
+    let frame_on = get_key("frame-on").as_deref() != Some("0");
+    let frame_id = get_key("frame").unwrap_or_else(|| "none".into());
+    let Some(id) = frame_id.strip_prefix("u-").filter(|s| valid_pack_id(s)) else {
+        return (frame_on, None);
+    };
+    let Some(theme) = collect_themes().into_iter().find(|t| t.meta.id == id) else {
+        return (frame_on, None);
+    };
+    let vp = theme
+        .meta
+        .viewport
+        .map(|v| [v.x as f32, v.y as f32, v.w as f32, v.h as f32]);
+    (
+        frame_on,
+        stream_window::load_frame_overlay(&theme.frame_path, vp),
+    )
+}
+
+fn stop_active_session(
+    sess_slot: &Arc<Mutex<Option<NitroPlaySession>>>,
+    stream_stop_slot: &Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    ctrl_slot: &Arc<Mutex<Option<ControllerHandle>>>,
+) {
+    if let Some(stop) = stream_stop_slot.lock().unwrap().take() {
+        stop.store(true, Ordering::SeqCst);
+    }
+    *ctrl_slot.lock().unwrap() = None;
+    *sess_slot.lock().unwrap() = None;
+}
+
+fn log_line(msg: &str) {
+    let Some(dir) = nitro_dir() else { return };
+    let path = dir.join("nitroplay.log");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
+
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        log_line(&format!("PANIC: {info}"));
+    }));
+}
+
+fn spawn_takion_worker(
+    mut takion: TakionStreamSession,
+    cfg: SessionConfig,
+    session_id: String,
+    proxy: tao::event_loop::EventLoopProxy<UiEvent>,
+    stop_flag: Arc<AtomicBool>,
+    ctrl_slot: Arc<Mutex<Option<ControllerHandle>>>,
+    queued_frames: Arc<AtomicUsize>,
+) {
+    *ctrl_slot.lock().unwrap() = Some(takion.controller.clone());
+    stream_window::spawn_xinput_poller(takion.controller.clone(), Arc::clone(&stop_flag));
+    log_line(&format!("Takion iniciado ({}x{}), solicitando OpenStreamWindow...", cfg.video.width, cfg.video.height));
+    let _ = proxy.send_event(UiEvent::OpenStreamWindow {
+        width: cfg.video.width,
+        height: cfg.video.height,
+        title: format!("NitroPlay DX12 — {}", cfg.host),
+        sharpness: sharpness_from_config(),
+    });
+
+    std::thread::spawn(move || {
+        let mut decoder: Option<video_decoder::MfVideoDecoder> = None;
+        let mut cur_codec = cfg.video.codec;
+        let mut cur_w = cfg.video.width;
+        let mut cur_h = cfg.video.height;
+        let mut saved_header: Option<Vec<u8>> = None;
+        let mut sent_header_with_idr = false;
+        let mut fps_frames = 0u64;
+        let mut fps_tick = Instant::now();
+
+        while !stop_flag.load(Ordering::Relaxed) {
+            match takion.events.recv_timeout(Duration::from_millis(12)) {
+                Ok(StreamEvent::Connecting(msg)) => {
+                    let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
+                        "connected",
+                        &msg,
+                        &session_id,
+                        false,
+                        0,
+                    )));
+                }
+                Ok(StreamEvent::Connected {
+                    width,
+                    height,
+                    codec,
+                }) => {
+                    cur_w = width;
+                    cur_h = height;
+                    cur_codec = codec;
+                    log_line(&format!("StreamEvent::Connected {width}x{height} {codec:?}"));
+                    let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
+                        "connected",
+                        &format!("Streaming {width}x{height} ({codec:?}) en wgpu DX12."),
+                        &session_id,
+                        false,
+                        0,
+                    )));
+                }
+                Ok(StreamEvent::VideoConfig {
+                    width,
+                    height,
+                    codec,
+                    header_annex_b,
+                    ..
+                }) => {
+                    cur_w = width;
+                    cur_h = height;
+                    cur_codec = codec;
+                    log_line(&format!("VideoConfig {width}x{height} {codec:?} header={}B", header_annex_b.len()));
+                    match video_decoder::MfVideoDecoder::new(codec, width, height) {
+                        Ok(mut dec) => {
+                            if !header_annex_b.is_empty() {
+                                let _ = dec.decode_annex_b(&header_annex_b);
+                                saved_header = Some(header_annex_b);
+                                sent_header_with_idr = false;
+                            }
+                            decoder = Some(dec);
+                        }
+                        Err(e) => {
+                            let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
+                                "error",
+                                &format!("Error abriendo decodificador Windows: {e}"),
+                                &session_id,
+                                false,
+                                0,
+                            )));
+                            break;
+                        }
+                    }
+                }
+                Ok(StreamEvent::VideoFrame {
+                    is_keyframe,
+                    annex_b,
+                    ..
+                }) => {
+                    if decoder.is_none() {
+                        match video_decoder::MfVideoDecoder::new(cur_codec, cur_w, cur_h) {
+                            Ok(mut dec) => {
+                                if let Some(ref hdr) = saved_header {
+                                    let _ = dec.decode_annex_b(hdr);
+                                }
+                                decoder = Some(dec);
+                            }
+                            Err(e) => {
+                                let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
+                                    "error",
+                                    &format!("Error inicializando decodificador MFT: {e}"),
+                                    &session_id,
+                                    false,
+                                    0,
+                                )));
+                                break;
+                            }
+                        }
+                    }
+                    let Some(dec) = decoder.as_mut() else { continue };
+                    let decoded = if is_keyframe && !sent_header_with_idr {
+                        sent_header_with_idr = true;
+                        if let Some(ref hdr) = saved_header {
+                            if !annex_b.starts_with(hdr) {
+                                let mut combined = Vec::with_capacity(hdr.len() + annex_b.len());
+                                combined.extend_from_slice(hdr);
+                                combined.extend_from_slice(&annex_b);
+                                dec.decode_annex_b(&combined)
+                            } else {
+                                dec.decode_annex_b(&annex_b)
+                            }
+                        } else {
+                            dec.decode_annex_b(&annex_b)
+                        }
+                    } else {
+                        dec.decode_annex_b(&annex_b)
+                    };
+                    match decoded {
+                        Ok(frames) => {
+                            if let Some(last) = frames.into_iter().last() {
+                                fps_frames += 1;
+                                if queued_frames.load(Ordering::Relaxed) < 3 {
+                                    queued_frames.fetch_add(1, Ordering::SeqCst);
+                                    let _ = proxy.send_event(UiEvent::StreamVideoFrame(last));
+                                }
+                            }
+                            if fps_tick.elapsed() >= Duration::from_secs(1) {
+                                let secs = fps_tick.elapsed().as_secs_f32().max(0.1);
+                                let fps = (fps_frames as f32 / secs).round() as u32;
+                                let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
+                                    "connected",
+                                    &format!(
+                                        "Streaming {cur_w}x{cur_h} · {fps} FPS (wgpu DX12)"
+                                    ),
+                                    &session_id,
+                                    false,
+                                    fps_frames,
+                                )));
+                                fps_frames = 0;
+                                fps_tick = Instant::now();
+                            }
+                        }
+                        Err(e) => {
+                            let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
+                                "error",
+                                &format!("Error decodificando vídeo: {e}"),
+                                &session_id,
+                                false,
+                                0,
+                            )));
+                        }
+                    }
+                }
+                Ok(StreamEvent::AudioPacket(_)) | Ok(StreamEvent::DebugLog(_)) => {}
+                Ok(StreamEvent::Error(e)) => {
+                    let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
+                        "error",
+                        &format!("Streaming detenido: {e}"),
+                        &session_id,
+                        false,
+                        0,
+                    )));
+                    break;
+                }
+                Ok(StreamEvent::Disconnected(reason)) => {
+                    let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
+                        "idle",
+                        &format!("Streaming finalizado: {reason}"),
+                        "",
+                        false,
+                        0,
+                    )));
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+
+        stop_flag.store(true, Ordering::SeqCst);
+        *ctrl_slot.lock().unwrap() = None;
+        takion.stop();
+        let _ = proxy.send_event(UiEvent::CloseStreamWindow);
+    });
 }
 
 fn session_json(state: &str, msg: &str, session_id: &str, need_pin: bool, heartbeats: u64) -> String {
@@ -1073,6 +1429,14 @@ fn install_default_themes() {
 }
 
 fn main() {
+    install_panic_hook();
+    log_line("Inicio de NitroPlay GUI");
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+        if let Some(dir) = nitro_dir().map(|d| d.join("webview2")) {
+            let _ = std::fs::create_dir_all(&dir);
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir);
+        }
+    }
     install_default_themes();
     let event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -1084,13 +1448,20 @@ fn main() {
         .unwrap();
 
     let active_session: Arc<Mutex<Option<NitroPlaySession>>> = Arc::new(Mutex::new(None));
+    let active_stream_stop: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::new(Mutex::new(None));
+    let active_controller: Arc<Mutex<Option<ControllerHandle>>> = Arc::new(Mutex::new(None));
+    let queued_frames = Arc::new(AtomicUsize::new(0));
     let latest_release: Arc<Mutex<Option<Release>>> = Arc::new(Mutex::new(None));
     let downloaded_update: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
     let theme_dl_active = Arc::new(AtomicBool::new(false));
+    let main_window_id = window.id();
 
     let nav_proxy = proxy.clone();
     let ipc_proxy = proxy.clone();
     let sess_ipc = Arc::clone(&active_session);
+    let stream_stop_ipc = Arc::clone(&active_stream_stop);
+    let ctrl_ipc = Arc::clone(&active_controller);
+    let q_frames_ipc = Arc::clone(&queued_frames);
     let latest_ipc = Arc::clone(&latest_release);
     let dl_ipc = Arc::clone(&downloaded_update);
     let dl_themes_flag = Arc::clone(&theme_dl_active);
@@ -1155,8 +1526,12 @@ fn main() {
                         return;
                     }
                 };
-                *sess_ipc.lock().unwrap() = None;
+                stop_active_session(&sess_ipc, &stream_stop_ipc, &ctrl_ipc);
+                let _ = ipc_proxy.send_event(UiEvent::CloseStreamWindow);
                 let sess_slot = Arc::clone(&sess_ipc);
+                let stop_slot = Arc::clone(&stream_stop_ipc);
+                let ctrl_slot = Arc::clone(&ctrl_ipc);
+                let q_slot = Arc::clone(&q_frames_ipc);
                 let _ = p.send_event(UiEvent::SessionUpdate(session_json(
                     "connecting",
                     &format!("Conectando sesión NitroPlay con {ip_s}:{}...", cfg.port),
@@ -1164,14 +1539,62 @@ fn main() {
                     false,
                     0,
                 )));
-                std::thread::spawn(move || match PlayStationBackend.start_session(&cfg) {
+                std::thread::spawn(move || {
+                    let mut woken = false;
+                    if let Ok(ip_addr) = ip_s.parse::<IpAddr>() {
+                        let devs = scan_lan_with_targets(Duration::from_millis(850), &[ip_addr]);
+                        if devs.iter().any(|d| d.ip == ip_s && d.console.state == ConsoleState::Standby) {
+                            let _ = p.send_event(UiEvent::SessionUpdate(session_json(
+                                "connecting",
+                                "Consola en reposo (620): despertando PS5...",
+                                "",
+                                false,
+                                0,
+                            )));
+                            let _ = wakeup_saved_console(&ip_s);
+                            woken = true;
+                            std::thread::sleep(Duration::from_millis(1800));
+                        }
+                    }
+
+                    let mut start_res = PlayStationBackend.start_session(&cfg);
+                    for attempt in 0..5 {
+                        if !matches!(
+                            start_res,
+                            Err(nitroplay_core::session::SessionError::ConnectionRefused)
+                        ) {
+                            break;
+                        }
+                        if !woken {
+                            let _ = p.send_event(UiEvent::SessionUpdate(session_json(
+                                "connecting",
+                                "Puerto cerrado; intentando despertar consola...",
+                                "",
+                                false,
+                                0,
+                            )));
+                            let _ = wakeup_saved_console(&ip_s);
+                            woken = true;
+                        } else if attempt == 0 {
+                            let _ = p.send_event(UiEvent::SessionUpdate(session_json(
+                                "connecting",
+                                "PS5 encendiéndose; esperando servicio de Uso a distancia...",
+                                "",
+                                false,
+                                0,
+                            )));
+                        }
+                        std::thread::sleep(Duration::from_millis(1500));
+                        start_res = PlayStationBackend.start_session(&cfg);
+                    }
+                    match start_res {
                     Ok(sess) => {
                         let sid = sess.session_id.clone();
                         let state_str = if sid.is_empty() { "pin" } else { "connected" };
                         let msg_str = if sid.is_empty() {
                             "La consola solicita el PIN de inicio de sesión."
                         } else {
-                            "Sesión NitroPlay activa (control cifrado y heartbeat en marcha)."
+                            "Sesión NitroPlay activa. Abriendo streaming de vídeo DX12..."
                         };
                         let _ = p.send_event(UiEvent::SessionUpdate(session_json(
                             state_str,
@@ -1180,6 +1603,36 @@ fn main() {
                             sid.is_empty(),
                             0,
                         )));
+
+                        let mut takion_started = false;
+                        if !sid.is_empty() {
+                            match sess.start_takion_stream(Some(&sid)) {
+                                Ok(takion) => {
+                                    takion_started = true;
+                                    let sf = Arc::new(AtomicBool::new(false));
+                                    *stop_slot.lock().unwrap() = Some(Arc::clone(&sf));
+                                    spawn_takion_worker(
+                                        takion,
+                                        cfg.clone(),
+                                        sid.clone(),
+                                        p.clone(),
+                                        sf,
+                                        Arc::clone(&ctrl_slot),
+                                        Arc::clone(&q_slot),
+                                    );
+                                }
+                                Err(e) => {
+                                    let _ = p.send_event(UiEvent::SessionUpdate(session_json(
+                                        "error",
+                                        &format!("No se pudo abrir streaming Takion UDP 9296: {e}"),
+                                        &sid,
+                                        false,
+                                        0,
+                                    )));
+                                }
+                            }
+                        }
+
                         *sess_slot.lock().unwrap() = Some(sess);
 
                         let mut hb_count = 0u64;
@@ -1187,11 +1640,45 @@ fn main() {
                         loop {
                             std::thread::sleep(Duration::from_millis(120));
                             let mut pending = Vec::new();
+                            let mut launch_takion: Option<Result<TakionStreamSession, String>> = None;
                             {
                                 let guard = sess_slot.lock().unwrap();
                                 let Some(s) = guard.as_ref() else { break };
                                 while let Some(ev) = s.try_recv_event() {
+                                    if let SessionEvent::Connected { ref session_id, .. } = ev {
+                                        if !takion_started && !session_id.is_empty() {
+                                            takion_started = true;
+                                            launch_takion = Some(s.start_takion_stream(Some(session_id)));
+                                        }
+                                    }
                                     pending.push(ev);
+                                }
+                            }
+                            if let Some(res) = launch_takion {
+                                match res {
+                                    Ok(takion) => {
+                                        let sf = Arc::new(AtomicBool::new(false));
+                                        *stop_slot.lock().unwrap() = Some(Arc::clone(&sf));
+                                        let sid_snap = cur_sid.clone();
+                                        spawn_takion_worker(
+                                            takion,
+                                            cfg.clone(),
+                                            sid_snap,
+                                            p.clone(),
+                                            sf,
+                                            Arc::clone(&ctrl_slot),
+                                            Arc::clone(&q_slot),
+                                        );
+                                    }
+                                    Err(e) => {
+                                        let _ = p.send_event(UiEvent::SessionUpdate(session_json(
+                                            "error",
+                                            &format!("No se pudo abrir streaming Takion UDP 9296: {e}"),
+                                            &cur_sid,
+                                            false,
+                                            hb_count,
+                                        )));
+                                    }
                                 }
                             }
                             for ev in pending {
@@ -1200,7 +1687,7 @@ fn main() {
                                         cur_sid = session_id;
                                         let _ = p.send_event(UiEvent::SessionUpdate(session_json(
                                             "connected",
-                                            "Sesión NitroPlay activa.",
+                                            "Sesión NitroPlay activa. Abriendo streaming de vídeo DX12...",
                                             &cur_sid,
                                             false,
                                             hb_count,
@@ -1240,7 +1727,8 @@ fn main() {
                                         let _ = p.send_event(UiEvent::SessionUpdate(session_json(
                                             "idle", &reason, "", false, hb_count,
                                         )));
-                                        *sess_slot.lock().unwrap() = None;
+                                        stop_active_session(&sess_slot, &stop_slot, &ctrl_slot);
+                                        let _ = p.send_event(UiEvent::CloseStreamWindow);
                                         return;
                                     }
                                 }
@@ -1256,9 +1744,11 @@ fn main() {
                             0,
                         )));
                     }
+                    }
                 });
             } else if msg == "session-stop" {
-                *sess_ipc.lock().unwrap() = None;
+                stop_active_session(&sess_ipc, &stream_stop_ipc, &ctrl_ipc);
+                let _ = ipc_proxy.send_event(UiEvent::CloseStreamWindow);
                 let _ = ipc_proxy.send_event(UiEvent::SessionUpdate(session_json(
                     "idle",
                     "Sesión desconectada.",
@@ -1266,6 +1756,12 @@ fn main() {
                     false,
                     0,
                 )));
+            } else if msg == "stream-focus" {
+                let _ = ipc_proxy.send_event(UiEvent::FocusStreamWindow);
+            } else if msg == "stream-fs" {
+                let _ = ipc_proxy.send_event(UiEvent::ToggleStreamFullscreen);
+            } else if msg == "stream-frame-tog" {
+                let _ = ipc_proxy.send_event(UiEvent::ToggleStreamFrame);
             } else if msg == "session-home" {
                 if let Some(s) = sess_ipc.lock().unwrap().as_ref() {
                     let _ = s.go_home();
@@ -1362,15 +1858,19 @@ fn main() {
                             };
                             let out = match register(&req) {
                                 Ok(c) => {
+                                    let mac_hex = hex(&c.server_mac);
                                     let v = format!(
                                         "{}|{}|{}|{}|{}",
                                         if is_ps5 { "ps5" } else { "ps4" },
-                                        hex(&c.server_mac),
+                                        mac_hex,
                                         hex(&c.rp_regist_key),
                                         hex(&c.rp_key),
                                         c.rp_key_type
                                     );
                                     set_key(&format!("console-{ip}"), &v);
+                                    if !mac_hex.is_empty() {
+                                        set_key(&format!("console-id-{}", mac_hex.to_ascii_lowercase()), &v);
+                                    }
                                     Ok(if c.nickname.is_empty() {
                                         ip
                                     } else {
@@ -1488,9 +1988,11 @@ fn main() {
             } else if let Some(id) = msg.strip_prefix("frame:") {
                 if valid_frame(id) {
                     set_key("frame", id);
+                    let _ = ipc_proxy.send_event(UiEvent::RefreshStreamFrame);
                 }
             } else if let Some(v) = msg.strip_prefix("frame-on:") {
                 set_key("frame-on", if v == "0" { "0" } else { "1" });
+                let _ = ipc_proxy.send_event(UiEvent::RefreshStreamFrame);
             } else if let Some(v) = msg.strip_prefix("frame-th:") {
                 if let Ok(n) = v.parse::<u32>() {
                     if n <= 40 {
@@ -1559,9 +2061,85 @@ fn main() {
         .unwrap();
 
     let sess_exit = Arc::clone(&active_session);
-    event_loop.run(move |event, _, control_flow| {
+    let stream_stop_exit = Arc::clone(&active_stream_stop);
+    let ctrl_exit = Arc::clone(&active_controller);
+    let q_frames_exit = Arc::clone(&queued_frames);
+    let mut stream_win: Option<stream_window::StreamWindow> = None;
+
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
+            Event::UserEvent(UiEvent::OpenStreamWindow {
+                width,
+                height,
+                title,
+                sharpness,
+            }) => {
+                if stream_win.is_none() {
+                    let (frame_on, spec) = active_frame_overlay();
+                    log_line(&format!(
+                        "Abriendo ventana DX12 ({width}x{height}, frame_on={frame_on}, has_overlay={})",
+                        spec.is_some()
+                    ));
+                    match stream_window::StreamWindow::open(
+                        target,
+                        &title,
+                        width,
+                        height,
+                        sharpness,
+                        frame_on,
+                        spec.as_ref(),
+                        make_icon(),
+                    ) {
+                        Ok(sw) => {
+                            log_line("Ventana DX12 abierta correctamente.");
+                            stream_win = Some(sw);
+                        }
+                        Err(e) => {
+                            log_line(&format!("Error abriendo ventana DX12: {e}"));
+                            let j = session_json("error", &e, "", false, 0);
+                            let _ = webview.evaluate_script(&format!("showSession({j})"));
+                        }
+                    }
+                }
+            }
+            Event::UserEvent(UiEvent::StreamVideoFrame(frame)) => {
+                let prev = q_frames_exit.load(Ordering::Relaxed);
+                if prev > 0 {
+                    q_frames_exit.fetch_sub(1, Ordering::SeqCst);
+                }
+                if let Some(ref mut sw) = stream_win {
+                    sw.push_nv12(&frame);
+                }
+            }
+            Event::UserEvent(UiEvent::RefreshStreamFrame) => {
+                if let Some(ref mut sw) = stream_win {
+                    let (on, spec) = active_frame_overlay();
+                    sw.set_frame_overlay(spec.as_ref(), on);
+                }
+            }
+            Event::UserEvent(UiEvent::FocusStreamWindow) => {
+                if let Some(ref sw) = stream_win {
+                    sw.window.set_focus();
+                }
+            }
+            Event::UserEvent(UiEvent::ToggleStreamFullscreen) => {
+                if let Some(ref mut sw) = stream_win {
+                    sw.toggle_fullscreen();
+                }
+            }
+            Event::UserEvent(UiEvent::ToggleStreamFrame) => {
+                if let Some(ref mut sw) = stream_win {
+                    let on = sw.toggle_frame();
+                    if sw.window.fullscreen().is_none() {
+                        set_key("frame-on", if on { "1" } else { "0" });
+                    }
+                }
+            }
+            Event::UserEvent(UiEvent::CloseStreamWindow) => {
+                stream_win = None;
+                q_frames_exit.store(0, Ordering::SeqCst);
+            }
             Event::UserEvent(UiEvent::Consoles(j)) => {
                 let _ = webview.evaluate_script(&format!("showConsoles({j})"));
             }
@@ -1596,7 +2174,8 @@ fn main() {
                 }
             },
             Event::UserEvent(UiEvent::QuitForUpdate) => {
-                *sess_exit.lock().unwrap() = None;
+                stop_active_session(&sess_exit, &stream_stop_exit, &ctrl_exit);
+                stream_win = None;
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(UiEvent::Fs) => {
@@ -1696,14 +2275,240 @@ fn main() {
                 };
                 let _ = webview.load_html(&html);
             }
+            Event::RedrawRequested(window_id) => {
+                if stream_win.as_ref().map(|s| s.id()) == Some(window_id) {
+                    if let Some(ref mut sw) = stream_win {
+                        sw.render();
+                    }
+                }
+            }
             Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
+                window_id,
+                event,
                 ..
             } => {
-                *sess_exit.lock().unwrap() = None;
-                *control_flow = ControlFlow::Exit;
+                if stream_win.as_ref().map(|s| s.id()) == Some(window_id) {
+                    match event {
+                        WindowEvent::Resized(sz) => {
+                            if let Some(ref mut sw) = stream_win {
+                                sw.resize(sz.width, sz.height);
+                            }
+                        }
+                        WindowEvent::KeyboardInput { event: kev, .. } => {
+                            if let Some(ref mut sw) = stream_win {
+                                match sw.keyboard.handle_key(kev.physical_key, kev.state) {
+                                    stream_window::StreamKeyAction::ToggleFrame => {
+                                        let on = sw.toggle_frame();
+                                        if sw.window.fullscreen().is_none() {
+                                            set_key("frame-on", if on { "1" } else { "0" });
+                                        }
+                                    }
+                                    stream_window::StreamKeyAction::ToggleFullscreen => {
+                                        sw.toggle_fullscreen();
+                                    }
+                                    stream_window::StreamKeyAction::ExitFullscreen => {
+                                        sw.exit_fullscreen();
+                                    }
+                                    stream_window::StreamKeyAction::ControllerChanged(st) => {
+                                        if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() {
+                                            ctrl.set_state(st);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        WindowEvent::CloseRequested => {
+                            stop_active_session(&sess_exit, &stream_stop_exit, &ctrl_exit);
+                            stream_win = None;
+                            q_frames_exit.store(0, Ordering::SeqCst);
+                            let j = session_json("idle", "Ventana de streaming cerrada.", "", false, 0);
+                            let _ = webview.evaluate_script(&format!("showSession({j})"));
+                        }
+                        _ => {}
+                    }
+                } else if window_id == main_window_id {
+                    if matches!(event, WindowEvent::CloseRequested) {
+                        stop_active_session(&sess_exit, &stream_stop_exit, &ctrl_exit);
+                        stream_win = None;
+                        *control_flow = ControlFlow::Exit;
+                    }
+                }
             }
             _ => (),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dhcp_resuelve_consola_por_host_id_cuando_cambia_ip() {
+        let cfg_txt = "\
+account=test
+console-192.168.0.23=ps5|9047483B3DE1|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|3
+";
+        let (val, mac) = lookup_saved_console_entry(cfg_txt, "192.168.0.33", Some("9047483b3de1"))
+            .expect("Debe encontrar la PS5 por host_id aunque cambie su IP por DHCP");
+        assert!(val.starts_with("ps5|9047483B3DE1|"));
+        assert_eq!(mac.as_deref(), Some("9047483b3de1"));
+
+        let cfg_with_id = format!("{cfg_txt}console-id-9047483b3de1={val}\n");
+        let (val2, _) = lookup_saved_console_entry(&cfg_with_id, "192.168.0.99", Some("9047483B3DE1"))
+            .expect("Debe resolver directamente por console-id");
+        assert_eq!(val2, val);
+    }
+
+    #[test]
+    #[ignore = "requiere PS5 real vinculada en LAN"]
+    fn ps5_en_vivo_decodifica_nv12_real() {
+        let extra = saved_console_ips();
+        let list = scan_lan_with_targets(Duration::from_secs(3), &extra);
+        let dev = list.into_iter().next().expect("Debe haber PS5 en LAN");
+        let saved = find_saved_console(&dev.ip, Some(&dev.console.host_id))
+            .expect("La PS5 debe estar vinculada");
+        let parts: Vec<&str> = saved.split('|').collect();
+        let is_ps5 = parts[0] == "ps5";
+        let reg_b: [u8; 16] = hex_decode(parts[2]).unwrap().try_into().unwrap();
+        let key_b: [u8; 16] = hex_decode(parts[3]).unwrap().try_into().unwrap();
+        if dev.console.state == ConsoleState::Standby {
+            let gen = if is_ps5 { Generation::Ps5 } else { Generation::Ps4 };
+            let cred = user_credential_from_regist_key(&reg_b).unwrap();
+            let _ = wakeup(&dev.ip, gen, cred);
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        let cfg = SessionConfig::new(&dev.ip, is_ps5, reg_b, key_b);
+        let sess = PlayStationBackend.start_session(&cfg).expect("Ctrl debe conectar");
+        let mut takion = sess.start_takion_stream(None).expect("Takion debe conectar");
+        let t0 = Instant::now();
+        let mut dec: Option<video_decoder::MfVideoDecoder> = None;
+        let mut hdr: Option<Vec<u8>> = None;
+        let mut sent_hdr = false;
+        let mut nv12_ok = 0u32;
+        while t0.elapsed() < Duration::from_secs(4) && nv12_ok < 15 {
+            if let Ok(ev) = takion.events.recv_timeout(Duration::from_millis(100)) {
+                match ev {
+                    StreamEvent::VideoConfig { width, height, codec, header_annex_b, .. } => {
+                        dec = Some(video_decoder::MfVideoDecoder::new(codec, width, height).unwrap());
+                        if !header_annex_b.is_empty() {
+                            let _ = dec.as_mut().unwrap().decode_annex_b(&header_annex_b);
+                            hdr = Some(header_annex_b);
+                        }
+                    }
+                    StreamEvent::VideoFrame { is_keyframe, annex_b, .. } => {
+                        if let Some(ref mut d) = dec {
+                            let frames = if is_keyframe && !sent_hdr {
+                                sent_hdr = true;
+                                if let Some(ref h) = hdr {
+                                    let mut comb = h.clone();
+                                    comb.extend_from_slice(&annex_b);
+                                    d.decode_annex_b(&comb).unwrap()
+                                } else {
+                                    d.decode_annex_b(&annex_b).unwrap()
+                                }
+                            } else {
+                                d.decode_annex_b(&annex_b).unwrap()
+                            };
+                            for f in frames {
+                                if nv12_ok == 0 {
+                                    let non_black = f.y_plane.iter().any(|&p| p > 20);
+                                    println!("PRIMER FRAME NV12 DECODIFICADO: {}x{} (contenido_visible={non_black})", f.width, f.height);
+                                }
+                                nv12_ok += 1;
+                            }
+                        }
+                    }
+                    StreamEvent::Error(e) => panic!("Error Takion en vivo: {e}"),
+                    _ => {}
+                }
+            }
+        }
+        takion.stop();
+        println!("TOTAL FRAMES NV12 DECODIFICADOS DESDE PS5: {nv12_ok}");
+        assert!(nv12_ok >= 5, "Deben decodificarse frames NV12 reales desde la PS5");
+    }
+
+    #[test]
+    #[ignore = "requiere PS5 real vinculada en LAN"]
+    fn ps5_en_vivo_abre_ventana_dx12_y_renderiza() {
+        use tao::platform::run_return::EventLoopExtRunReturn;
+        use tao::platform::windows::EventLoopBuilderExtWindows;
+
+        let extra = saved_console_ips();
+        let list = scan_lan_with_targets(Duration::from_secs(3), &extra);
+        let dev = list.into_iter().next().expect("Debe haber PS5 en LAN");
+        let saved = find_saved_console(&dev.ip, Some(&dev.console.host_id))
+            .expect("La PS5 debe estar vinculada");
+        let parts: Vec<&str> = saved.split('|').collect();
+        let is_ps5 = parts[0] == "ps5";
+        let reg_b: [u8; 16] = hex_decode(parts[2]).unwrap().try_into().unwrap();
+        let key_b: [u8; 16] = hex_decode(parts[3]).unwrap().try_into().unwrap();
+        if dev.console.state == ConsoleState::Standby {
+            let gen = if is_ps5 { Generation::Ps5 } else { Generation::Ps4 };
+            let cred = user_credential_from_regist_key(&reg_b).unwrap();
+            let _ = wakeup(&dev.ip, gen, cred);
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        let cfg = SessionConfig::new(&dev.ip, is_ps5, reg_b, key_b);
+        let sess = PlayStationBackend.start_session(&cfg).expect("Ctrl debe conectar");
+        let takion = sess.start_takion_stream(None).expect("Takion debe conectar");
+
+        let mut builder = EventLoopBuilder::<UiEvent>::with_user_event();
+        builder.with_any_thread(true);
+        let mut el = builder.build();
+        let proxy = el.create_proxy();
+
+        let _launcher = WindowBuilder::new()
+            .with_title("Test Launcher")
+            .with_maximized(true)
+            .build(&el)
+            .unwrap();
+
+        let (frame_on, spec) = active_frame_overlay();
+        let mut sw = stream_window::StreamWindow::open(
+            &el,
+            "NitroPlay DX12 Live Test",
+            1920,
+            1080,
+            sharpness_from_config(),
+            frame_on,
+            spec.as_ref(),
+            make_icon(),
+        )
+        .expect("StreamWindow DX12 debe abrir");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let ctrl_slot = Arc::new(Mutex::new(None));
+        let qf = Arc::new(AtomicUsize::new(0));
+        spawn_takion_worker(takion, cfg, "test".into(), proxy, Arc::clone(&stop), ctrl_slot, qf);
+
+        let started = Instant::now();
+        let mut rendered = 0u32;
+        el.run_return(|event, _, cf| {
+            *cf = ControlFlow::Poll;
+            match event {
+                Event::UserEvent(UiEvent::StreamVideoFrame(f)) => {
+                    sw.push_nv12(&f);
+                    rendered += 1;
+                    if rendered >= 20 || started.elapsed() > Duration::from_secs(4) {
+                        stop.store(true, Ordering::SeqCst);
+                        *cf = ControlFlow::Exit;
+                    }
+                }
+                Event::UserEvent(UiEvent::CloseStreamWindow) => {
+                    *cf = ControlFlow::Exit;
+                }
+                _ => {
+                    if started.elapsed() > Duration::from_secs(5) {
+                        stop.store(true, Ordering::SeqCst);
+                        *cf = ControlFlow::Exit;
+                    }
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+            }
+        });
+        println!("VENTANA DX12 RENDERIZO FRAMES REALES DE PS5: {rendered}");
+        assert!(rendered >= 10, "La ventana DX12 debe presentar >= 10 frames reales de PS5");
+    }
 }

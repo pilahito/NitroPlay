@@ -15,5 +15,8 @@ pub mod rpcrypt;
 mod rpcrypt_tables;
 pub mod net;
 pub mod session;
+pub mod takion;
+pub mod takion_crypt;
+pub mod takion_proto;
 pub mod updater;
 pub mod wallpapers;

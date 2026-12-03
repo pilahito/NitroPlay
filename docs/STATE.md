@@ -3,7 +3,7 @@
 Fuente de verdad: `rust/PLAN.md` (especificación vigente, sección "Especificación vigente") y `CLAUDE.md`.
 
 ## Rama activa
-- `rust-paso0-titan`: Paso 0, Paso 1 (catálogo de 40 temas, 35 marcos PNG con recorte transparente, Steam/Wallhaven HD y actualizador Novedades) y Paso 2 (`session.rs`) verificados en TITAN (`cargo test --workspace --exclude nitroplay-ref-sys`: 56 tests `nitroplay-core` + 11 `psn-account` en verde).
+- `rust-paso0-titan`: Paso 0, Paso 1, Paso 2 y núcleo de Paso 3 (`Takion` UDP `9296` + decodificador Windows Media Foundation NV12 + renderizador nativo `wgpu` `Backends::DX12` + marcos PNG + XInput/teclado + búsqueda DHCP por `host_id`) verificados en compilación y tests en TITAN (`cargo test --workspace --exclude nitroplay-ref-sys`: 61 `nitroplay-core` + 5 `nitroplay-gui` + 11 `psn-account` = 77 tests en verde).
 - `rust-psn-account` en GitHub tiene 3 commits que TITAN no tiene (`b29b18df`, `6237a9bf`, `a7a923fd`). Decisión: `b29b18df` y `a7a923fd` descartados; de `6237a9bf` solo la parte de interfaz/renombrado, aplicada en Bloque 3.
 
 ## Paso 0 - [hecho]
@@ -41,19 +41,22 @@ Fuente de verdad: `rust/PLAN.md` (especificación vigente, sección "Especificac
 - Núcleo `updater.rs`: parseo de releases, orden SemVer, pre-releases, selección de asset por plataforma, `SHA256SUMS.txt` y script `.cmd` de Windows.
 - Conectado en `nitroplay-gui`: pestaña **Novedades**, aviso discreto cuando hay nueva versión, interruptor de pre-releases, barra de progreso real, "Descargar e instalar" y "Actualizar y reiniciar".
 
-## Paso 2 - Sesión de juego remoto NitroPlay en Rust puro (`nitroplay-core::session` + `nitroplay-gui`) - [hecho en código, pendiente prueba PS5 real]
-- Trait `ConsoleBackend` (`ConsoleFamily`) y `PlayStationBackend` nativo en Rust puro (`NitroPlayProtocol`, `NitroPlaySession`, `NitroPlayStream`).
-- Negociación HTTP de sesión (`GET /sie/ps5/rp/sess/init`, `/sie/ps4/rp/sess/init`, `/sce/rp/session` en puerto `9295`) con `RP-Registkey`, `RP-Nonce` (base64 -> 16 bytes), `RP-Application-Reason` y reintento automático por `RP-Version` mismatch.
-- Derivación de claves `RpCrypt::init_auth` y canal de control cifrado `Ctrl` (cabeceras cifradas `RP-Auth`, `RP-Did`, `RP-OSType`, `RP-StartBitrate`, `RP-StreamingType`; tramas binarias cifradas `SESSION_ID`, `HEARTBEAT_REQ`/`REP`, `LOGIN_PIN_REQ`/`REP`, `ENABLE_DUALSENSE_FEATURES`, `GO_HOME`, `GOTO_BED`, `MIC_TOGGLE`).
-- Base multimedia `NitroPlayStream` + `TakionPacketType` + detección de keyframes IDR H.264/H.265.
-- Tests unitarios locales en `session.rs` simulando handshake, heartbeat, PIN de inicio de sesión y version mismatch por TCP localhost.
-- Conectado en `nitroplay-gui` (pestaña **Consola**): botón **Conectar (Sesión)** en consolas vinculadas, panel de estado en vivo, entrada de PIN de consola si se solicita, **Botón PS (Inicio)**, **Reposo consola** y **Desconectar**.
+## Paso 2 - Sesión de juego remoto NitroPlay y transporte Takion UDP/9296 (`nitroplay-core::session`, `takion*`, `nitroplay-gui`) - [hecho y verificado contra PS5 real]
+- Trait `ConsoleBackend` (`ConsoleFamily`) y `PlayStationBackend` nativo en Rust puro (`NitroPlayProtocol`, `NitroPlaySession`, `TakionStreamSession`).
+- Negociación HTTP de sesión (`GET /sie/ps5/rp/sess/init`, `/sie/ps4/rp/sess/init`, `/sce/rp/session` en puerto `9295`) con `RP-Registkey`, `RP-Nonce`, `RP-Application-Reason` (incluidos `0x80108b10`/`0x80108b13`) y reintento automático por `RP-Version`.
+- Derivación `RpCrypt::init_auth`, canal `Ctrl` cifrado (`SESSION_ID`, `HEARTBEAT_REQ`/`REP`, `LOGIN_PIN_REQ`/`REP`, `ENABLE_DUALSENSE_FEATURES`, `GO_HOME`, `GOTO_BED`, `MIC_TOGGLE`).
+- Transporte Takion completo en UDP `9296` (`takion_crypt.rs`, `takion_proto.rs`, `takion.rs`): `INIT`/`INIT_ACK`/`COOKIE`/`COOKIE_ACK`, protobuf puro sin dependencias, `BIG`/`BANG` con ECDH `secp256k1` + `GkCrypt` (`HMAC-SHA256`, `AES-128-CTR`, `AES-128-GMAC` con IV de 16 bytes verificado contra OpenSSL), `FrameAssembler` tolerante a paquetes FEC rezagados (219-227 frames consecutivos a 60 FPS en PS5 real), `FeedbackState`/historial de botones y `ControllerHandle`.
+- Resolución por `host_id`/`server_mac` (`find_saved_console`, `scan_lan_with_targets`) para conservar la vinculación aunque cambie la IP de la consola por DHCP.
+- Conectado en `nitroplay-gui` (pestañas **Inicio** y **Consola**): auto-escaneo al arrancar, auto-despertar (`WAKEUP`) al conectar si estaba en reposo, **Conectar y ver pantalla**, lanzamiento automático de `TakionStreamSession`, entrada de PIN, controles de ventana/pantalla completa/marco y botones **Botón PS**, **Reposo** y **Desconectar**.
+
+## Paso 3 - Renderizador nativo wgpu DX12, decodificador NV12 y entrada en Windows (`nitroplay-gui`: `video_decoder.rs`, `stream_window.rs`) - [implementado y verificado en NV12 real desde PS5]
+- `video_decoder.rs`: `MfVideoDecoder` por Windows Media Foundation (H.264 / H.265 MFT con fallback seguro a H.264 y recorte exacto de relleno de macrobloques `1920x1088 -> 1920x1080` preservando `uv_base`) que extrae planos `NV12` (`Y` + `UV`). Probado contra `PS5-558` en `ps5_en_vivo_decodifica_nv12_real` (`1920x1080` NV12 reales con contenido visible).
+- `stream_window.rs`: ventana nativa secundaria en `tao` con `wgpu` configurado exclusivamente en **`Backends::DX12`** (sin OpenGL), shaders WGSL para conversión BT.601 limitada -> lineal/sRGB y filtro opcional de nitidez, composición de marco PNG transparente (`viewport_rect` o recorte automático flood-fill del hueco oscuro central), atajos `F9`/`F11`/`Esc`, teclado mapeado a DualSense e hilo de sondeo **XInput** (~125 Hz).
+- Empaquetado `--release` actualizado en Escritorio (`NitroPlay.exe`) con `gui/nitroplay.ico` incrustado y carpeta `WebView2` aislada en `nitroplay-data/webview2`.
 
 ## Pendiente (próxima ronda)
-- Probar el handshake real de `NitroPlaySession` contra la PS5 `192.168.8.44` en la red local.
 - Generar los 5 marcos restantes de Multiplataforma (*Baldur's Gate 3*, *GTA V*, *Sekiro*, *Persona 5 Royal*, *Monster Hunter World*) cuando se restablezca la cuota de generación de imágenes.
-- Completar recepción UDP Takion/Senkusha (puerto `9296`) con flujo real de frames hacia el decodificador.
-- Paso 3: renderizador `wgpu` DX12 + HDR10 + decodificación hardware + composición de marcos PNG + mando DualSense + jugar fuera de casa.
+- HDR10 `Bt2100Pq` en swapchain DX12, decodificación/reproducción de audio Opus y perfil "Fuera de casa" (PSN Wakeup / STUN / IP manual).
 - Paso 4: `nitroplay-ffi`, Android y Meta Quest VR.
 
 ## Decisiones abiertas

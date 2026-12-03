@@ -152,4 +152,56 @@ fn main() {
     }
 
     zip.finish().expect("no se pudo cerrar default-themes.zip");
+
+    embed_windows_icon(&manifest_dir, &out_dir);
+}
+
+fn find_rc_exe() -> Option<PathBuf> {
+    let direct = PathBuf::from("rc.exe");
+    if std::process::Command::new(&direct).arg("/?").output().is_ok() {
+        return Some(direct);
+    }
+    let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
+    let rd = std::fs::read_dir(kits).ok()?;
+    let mut candidates: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path().join("x64").join("rc.exe"))
+        .filter(|p| p.is_file())
+        .collect();
+    candidates.sort();
+    candidates.pop()
+}
+
+fn embed_windows_icon(manifest_dir: &Path, out_dir: &Path) {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let Some(ico) = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|r| r.join("gui").join("nitroplay.ico"))
+        .filter(|p| p.is_file())
+    else {
+        return;
+    };
+    println!("cargo:rerun-if-changed={}", ico.display());
+    let Some(rc_exe) = find_rc_exe() else {
+        return;
+    };
+    let rc_path = out_dir.join("nitroplay.rc");
+    let res_path = out_dir.join("nitroplay.res");
+    let escaped = ico.to_string_lossy().replace('\\', "\\\\");
+    if std::fs::write(&rc_path, format!("1 ICON \"{escaped}\"\r\n")).is_err() {
+        return;
+    }
+    if let Ok(st) = std::process::Command::new(rc_exe)
+        .args(["/nologo", "/fo"])
+        .arg(&res_path)
+        .arg(&rc_path)
+        .status()
+    {
+        if st.success() && res_path.is_file() {
+            println!("cargo:rustc-link-arg-bins={}", res_path.display());
+        }
+    }
 }

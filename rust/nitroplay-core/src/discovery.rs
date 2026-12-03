@@ -175,8 +175,8 @@ fn subnet_broadcast() -> Option<String> {
     }
 }
 
-/// Busca consolas PS4 y PS5 en la red local mediante UDP broadcast.
-pub fn scan_lan(timeout: Duration) -> Vec<DiscoveredConsole> {
+/// Busca consolas PS4 y PS5 en la red local mediante UDP broadcast y sondeo directo a IPs conocidas.
+pub fn scan_lan_with_targets(timeout: Duration, extra_targets: &[IpAddr]) -> Vec<DiscoveredConsole> {
     let socket = (9303u16..=9319)
         .find_map(|p| UdpSocket::bind(("0.0.0.0", p)).ok())
         .or_else(|| UdpSocket::bind(("0.0.0.0", 0)).ok());
@@ -187,14 +187,18 @@ pub fn scan_lan(timeout: Duration) -> Vec<DiscoveredConsole> {
     let mut last_send: Option<Instant> = None;
     let mut found: Vec<DiscoveredConsole> = Vec::new();
     let mut buf = [0u8; 2048];
+    let sub_bcast = subnet_broadcast();
     while Instant::now() < deadline {
         if last_send.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
             for g in [Generation::Ps4, Generation::Ps5] {
                 let pkt = srch_packet(g);
                 let p = port(g);
                 let _ = socket.send_to(pkt.as_bytes(), ("255.255.255.255", p));
-                if let Some(b) = subnet_broadcast() {
+                if let Some(ref b) = sub_bcast {
                     let _ = socket.send_to(pkt.as_bytes(), (b.as_str(), p));
+                }
+                for target_ip in extra_targets {
+                    let _ = socket.send_to(pkt.as_bytes(), (*target_ip, p));
                 }
             }
             last_send = Some(Instant::now());
@@ -211,6 +215,11 @@ pub fn scan_lan(timeout: Duration) -> Vec<DiscoveredConsole> {
         }
     }
     found
+}
+
+/// Busca consolas PS4 y PS5 en la red local mediante UDP broadcast.
+pub fn scan_lan(timeout: Duration) -> Vec<DiscoveredConsole> {
+    scan_lan_with_targets(timeout, &[])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,7 +378,7 @@ pub fn wakeup_with(
     }
 }
 
-/// Despierta una consola por IP y espera hasta 15s a que pase de `620 Server Standby` a `200 Ok`.
+/// Despierta una consola por IP y espera hasta 25s a que pase de `620 Server Standby` a `200 Ok`.
 pub fn wakeup(console_ip: &str, g: Generation, user_credential: u64) -> Result<WakeupResult, WakeupError> {
     let ip: IpAddr = console_ip.trim().parse().map_err(|_| WakeupError::InvalidHost)?;
     wakeup_with(
@@ -377,7 +386,7 @@ pub fn wakeup(console_ip: &str, g: Generation, user_credential: u64) -> Result<W
         port(g),
         g,
         user_credential,
-        Duration::from_secs(15),
+        Duration::from_secs(25),
         Duration::from_millis(500),
     )
 }
