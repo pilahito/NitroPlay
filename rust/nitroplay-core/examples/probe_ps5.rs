@@ -220,6 +220,7 @@ fn main() {
                     println!("  VideoFrame #{frame_index} idr={is_keyframe} bytes={}", annex_b.len());
                 }
             }
+            Ok(StreamEvent::AudioConfig(format)) => println!("Audio: {} Hz, {} canal(es)", format.sample_rate, format.channels),
             Ok(StreamEvent::AudioPacket(_)) => audio_pkts += 1,
             Ok(StreamEvent::DebugLog(msg)) => println!("  [DBG] {msg}"),
             Ok(StreamEvent::Error(e)) => {
