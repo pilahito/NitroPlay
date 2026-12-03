@@ -71,10 +71,31 @@ pub enum StreamEvent {
         is_keyframe: bool,
         annex_b: Vec<u8>,
     },
+    AudioConfig(AudioFormat),
+    /// A single, ordered Opus frame, not an entire audio datagram.
     AudioPacket(Vec<u8>),
     DebugLog(String),
     Error(String),
     Disconnected(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AudioFormat {
+    pub sample_rate: u32,
+    pub channels: u8,
+}
+
+impl AudioFormat {
+    fn from_stream_header(header: &[u8]) -> Option<Self> {
+        let channels = *header.first()?;
+        let sample_rate = u32::from_be_bytes(header.get(2..6)?.try_into().ok()?);
+        if header.len() < 14 || !matches!(channels, 1 | 2)
+            || !matches!(sample_rate, 8_000 | 12_000 | 16_000 | 24_000 | 48_000)
+        {
+            return None;
+        }
+        Some(Self { sample_rate, channels })
+    }
 }
 
 /// Controlador compartido entre la ventana de juego (`wgpu`) y el hilo de Takion.
@@ -304,6 +325,7 @@ struct TakionAvPacket {
     frame_index: u16,
     is_video: bool,
     is_haptics: bool,
+    codec: u8,
     unit_index: u16,
     units_total: u16,
     units_fec: u16,
@@ -381,6 +403,7 @@ fn parse_av_packet(buf: &[u8], v12: bool, key_state: &mut KeyState) -> Option<Ta
         frame_index,
         is_video,
         is_haptics,
+        codec: av[8],
         unit_index,
         units_total,
         units_fec,
@@ -388,6 +411,57 @@ fn parse_av_packet(buf: &[u8], v12: bool, key_state: &mut KeyState) -> Option<Ta
         key_pos,
         data: buf[off..].to_vec(),
     })
+}
+
+/// Source Opus units are first on the wire, then redundant older units.
+fn ordered_audio_units(data: &[u8], frame: u16, total: u16, layout: u16, last: &mut Option<u16>) -> Vec<Vec<u8>> {
+    let source = usize::from(layout & 0x0f);
+    let redundant = usize::from((layout >> 4) & 0x0f);
+    let size = usize::from(layout >> 8);
+    if source == 0 || size == 0 || source + redundant != usize::from(total) || data.len() != size * (source + redundant) {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    let first = if last.is_none() { redundant } else { 0 };
+    for offset in first..source + redundant {
+        let seq = frame.wrapping_add(offset as u16).wrapping_sub(redundant as u16);
+        if last.is_some_and(|prev| {
+            let distance = seq.wrapping_sub(prev);
+            distance == 0 || distance >= 0x8000
+        }) {
+            continue;
+        }
+        let wire_index = if offset < redundant { source + offset } else { offset - redundant };
+        result.push(data[wire_index * size..(wire_index + 1) * size].to_vec());
+        *last = Some(seq);
+    }
+    result
+}
+
+#[cfg(test)]
+mod audio_tests {
+    use super::*;
+    #[test]
+    fn splits_audio_and_recovers_redundant_frame_across_wrap() {
+        let layout = (1 << 8) | (1 << 4) | 1;
+        let mut last = None;
+        assert_eq!(ordered_audio_units(&[7, 0], 65534, 2, layout, &mut last), vec![vec![7]]);
+        assert_eq!(ordered_audio_units(&[9, 8], 0, 2, layout, &mut last), vec![vec![8], vec![9]]);
+        assert!(ordered_audio_units(&[9, 8], 0, 2, layout, &mut last).is_empty());
+        assert!(ordered_audio_units(&[10], 1, 2, layout, &mut last).is_empty());
+        assert_eq!(last, Some(0));
+    }
+    #[test]
+    fn parses_stereo_audio_header_and_rejects_bad_channels() {
+        let mut header = [0u8; 14];
+        header[0] = 2;
+        header[1] = 16;
+        header[2..6].copy_from_slice(&48_000u32.to_be_bytes());
+        assert_eq!(AudioFormat::from_stream_header(&header),
+            Some(AudioFormat { sample_rate: 48_000, channels: 2 }));
+        header[0] = 99;
+        assert_eq!(AudioFormat::from_stream_header(&header), None);
+    }
 }
 
 /// Ensamblador de unidades por frame de vídeo (`frameprocessor.c`).
@@ -852,6 +926,8 @@ fn run_takion_worker(
     let mut video_next_pkt: Option<u16> = None;
     let mut assembler = FrameAssembler::new();
     let mut postponed_av: Vec<Vec<u8>> = Vec::new();
+    let mut audio_format = None;
+    let mut last_audio_frame = None;
     let mut got_bang = false;
     let mut got_stream_info = false;
     let mut handshake_deadline = Instant::now() + Duration::from_secs(6);
@@ -1061,6 +1137,13 @@ fn run_takion_worker(
                                                     .first()
                                                     .map(|r| (r.width, r.height))
                                                     .unwrap_or((cfg.video.width, cfg.video.height));
+                                                if let Some(format) = AudioFormat::from_stream_header(&si.audio_header) {
+                                                    if audio_format != Some(format) {
+                                                        audio_format = Some(format);
+                                                        last_audio_frame = None;
+                                                        let _ = tx.send(StreamEvent::AudioConfig(format));
+                                                    }
+                                                }
                                                 assembler.set_profiles(si.resolutions);
                                                 let _ = tr.send_data_chunk(1, 9, &encode_stream_info_ack(), false);
                                                 let _ = tr.send_data_chunk(
@@ -1123,8 +1206,12 @@ fn run_takion_worker(
                             video_next_pkt = Some(av.packet_index.wrapping_sub(av.unit_index));
                         }
                         video_queue.entry(av.packet_index).or_insert((av, Instant::now()));
-                    } else if !av.is_haptics {
-                        let _ = tx.send(StreamEvent::AudioPacket(av.data));
+                    } else if !av.is_haptics && av.codec == 5 {
+                        for packet in ordered_audio_units(
+                            &av.data, av.frame_index, av.units_total, av.units_fec, &mut last_audio_frame,
+                        ) {
+                            let _ = tx.send(StreamEvent::AudioPacket(packet));
+                        }
                     }
                 }
                 other_t => {
@@ -1287,6 +1374,7 @@ mod tests {
             frame_index: 1,
             is_video: true,
             is_haptics: false,
+            codec: 0,
             unit_index: 1,
             units_total: 2,
             units_fec: 1,
@@ -1307,6 +1395,7 @@ mod tests {
             frame_index: 2,
             is_video: true,
             is_haptics: false,
+            codec: 0,
             unit_index: 0,
             units_total: 2,
             units_fec: 1,

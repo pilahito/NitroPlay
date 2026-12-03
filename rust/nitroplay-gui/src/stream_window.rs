@@ -4,6 +4,7 @@
 
 #![cfg(windows)]
 
+use crate::input_profiles::Action;
 use crate::video_decoder::Nv12Frame;
 use image::imageops::FilterType;
 use image::RgbaImage;
@@ -13,6 +14,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tao::event::ElementState;
 use tao::event_loop::EventLoopWindowTarget;
 use tao::keyboard::KeyCode;
@@ -358,6 +360,81 @@ struct OverlayResources {
     bind_group: wgpu::BindGroup,
 }
 
+
+#[derive(Clone, Copy, Default)]
+pub struct StreamStats {
+    pub received_fps: u64,
+    pub decoded_fps: u64,
+    pub presented_fps: u64,
+    pub video_kbps: u64,
+    pub ping_ms: Option<u32>,
+    pub sample_secs: f64,
+}
+
+fn stats_glyph(c: u8) -> [u8; 7] {
+    match c {
+        b'0' => [14, 17, 19, 21, 25, 17, 14],
+        b'1' => [4, 12, 4, 4, 4, 4, 14],
+        b'2' => [14, 17, 1, 2, 4, 8, 31],
+        b'3' => [30, 1, 1, 14, 1, 1, 30],
+        b'4' => [2, 6, 10, 18, 31, 2, 2],
+        b'5' => [31, 16, 16, 30, 1, 1, 30],
+        b'6' => [14, 16, 16, 30, 17, 17, 14],
+        b'7' => [31, 1, 2, 4, 8, 8, 8],
+        b'8' => [14, 17, 17, 14, 17, 17, 14],
+        b'9' => [14, 17, 17, 15, 1, 1, 14],
+        b'A' => [14, 17, 17, 31, 17, 17, 17],
+        b'B' => [30, 17, 17, 30, 17, 17, 30],
+        b'C' => [14, 17, 16, 16, 16, 17, 14],
+        b'D' => [30, 17, 17, 17, 17, 17, 30],
+        b'E' => [31, 16, 16, 30, 16, 16, 31],
+        b'F' => [31, 16, 16, 30, 16, 16, 16],
+        b'G' => [14, 17, 16, 23, 17, 17, 14],
+        b'I' => [31, 4, 4, 4, 4, 4, 31],
+        b'M' => [17, 27, 21, 21, 17, 17, 17],
+        b'K' => [17, 18, 20, 24, 20, 18, 17],
+        b'N' => [17, 25, 21, 19, 17, 17, 17],
+        b'O' => [14, 17, 17, 17, 17, 17, 14],
+        b'P' => [30, 17, 17, 30, 16, 16, 16],
+        b'R' => [30, 17, 17, 30, 20, 18, 17],
+        b'S' => [15, 16, 16, 14, 1, 1, 30],
+        b'T' => [31, 4, 4, 4, 4, 4, 4],
+        b'V' => [17, 17, 17, 17, 17, 10, 4],
+        b'X' => [17, 17, 10, 4, 10, 17, 17],
+        b'/' => [1, 2, 2, 4, 8, 8, 16],
+        _ => [0; 7],
+    }
+}
+
+fn stats_bitmap(stats: StreamStats) -> FrameOverlaySpec {
+    let a = format!(
+        "FPS RX {:>3} DEC {:>3} PRES {:>3}",
+        stats.received_fps.min(999), stats.decoded_fps.min(999), stats.presented_fps.min(999)
+    );
+    let ping = stats.ping_ms.map_or_else(|| "N/D".into(), |ms| format!("{} MS", ms.min(9999)));
+    let b = format!("VIDEO {:>6} KBPS  PING ICMP {ping}", stats.video_kbps.min(999_999));
+    let width = a.len().max(b.len()) as u32 * 12 + 20;
+    let height = 50;
+    let mut image = RgbaImage::from_pixel(width, height, image::Rgba([8, 15, 29, 232]));
+    for (line, y0) in [(&a, 8), (&b, 28)] {
+        for (i, c) in line.bytes().enumerate() {
+            for (row, bits) in stats_glyph(c).into_iter().enumerate() {
+                for col in 0..5u32 {
+                    if bits & (1 << (4 - col)) != 0 {
+                        for dy in 0..2 {
+                            for dx in 0..2 {
+                                image.put_pixel(10 + i as u32 * 12 + col * 2 + dx,
+                                    y0 + row as u32 * 2 + dy, image::Rgba([229, 244, 255, 255]));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    FrameOverlaySpec { width, height, rgba: image.into_raw(), viewport: [0.0, 0.0, 1.0, 1.0] }
+}
+
 pub struct Dx12StreamRenderer {
     _instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
@@ -374,6 +451,10 @@ pub struct Dx12StreamRenderer {
     overlay_pipeline: wgpu::RenderPipeline,
     overlay_ubo: wgpu::Buffer,
     overlay: Option<OverlayResources>,
+    stats_overlay: Option<OverlayResources>,
+    stats_ubo: wgpu::Buffer,
+    unpresented_video: bool,
+    presented_frames: u64,
     has_video_frame: bool,
     sharpness: f32,
     video_color: [f32; 4],
@@ -530,6 +611,12 @@ impl Dx12StreamRenderer {
         let vh = video_h.max(64) & !1;
         let nv12_tex = create_nv12_textures(&device, &queue, &nv12_bgl, &sampler, &nv12_ubo, vw, vh);
 
+        let stats_ubo = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("stats-overlay-ubo"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let color_mode = crate::video_color_preference();
         let (vendor, video_color) = video_color_profile(info.vendor, &color_mode);
         crate::log_line(&format!("Color de vídeo DX12: {vendor}, modo {color_mode} (shader NitroPlay)"));
@@ -549,6 +636,10 @@ impl Dx12StreamRenderer {
             overlay_pipeline,
             overlay_ubo,
             overlay: None,
+            stats_overlay: None,
+            stats_ubo,
+            unpresented_video: false,
+            presented_frames: 0,
             has_video_frame: false,
             sharpness,
             video_color,
@@ -569,13 +660,16 @@ impl Dx12StreamRenderer {
     }
 
     pub fn set_frame_overlay(&mut self, spec: Option<&FrameOverlaySpec>) {
-        let Some(spec) = spec else {
-            self.overlay = None;
-            return;
-        };
+        self.overlay = spec.and_then(|spec| self.make_overlay(spec, &self.overlay_ubo));
+    }
+
+    fn set_stats_overlay(&mut self, stats: Option<StreamStats>) {
+        self.stats_overlay = stats.and_then(|stats| self.make_overlay(&stats_bitmap(stats), &self.stats_ubo));
+    }
+
+    fn make_overlay(&self, spec: &FrameOverlaySpec, ubo: &wgpu::Buffer) -> Option<OverlayResources> {
         if spec.width < 2 || spec.height < 2 || spec.rgba.len() != (spec.width * spec.height * 4) as usize {
-            self.overlay = None;
-            return;
+            return None;
         }
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("frame-overlay"),
@@ -620,17 +714,17 @@ impl Dx12StreamRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: self.overlay_ubo.as_entire_binding(),
+                    resource: ubo.as_entire_binding(),
                 },
             ],
         });
-        self.overlay = Some(OverlayResources {
+        Some(OverlayResources {
             width: spec.width,
             height: spec.height,
             viewport: spec.viewport,
             _tex: tex,
             bind_group,
-        });
+        })
     }
 
     pub fn upload_nv12(&mut self, frame: &Nv12Frame) {
@@ -684,6 +778,7 @@ impl Dx12StreamRenderer {
             },
         );
         self.has_video_frame = true;
+        self.unpresented_video = true;
     }
 
     pub fn render(&mut self, show_frame: bool) {
@@ -718,6 +813,14 @@ impl Dx12StreamRenderer {
         if let Some(f_rect) = frame_rect {
             let ov_data = pack_two_vec4(f_rect, [srgb_flag, 0.0, 0.0, 0.0]);
             self.queue.write_buffer(&self.overlay_ubo, 0, &ov_data);
+        }
+
+        if let Some(ref stats) = self.stats_overlay {
+            let w = self.config.width.max(1) as f32;
+            let h = self.config.height.max(1) as f32;
+            let scale = ((w - 24.0).max(1.0) / stats.width as f32).min(1.0);
+            let rect = [12.0 / w, 12.0 / h, stats.width as f32 * scale / w, stats.height as f32 * scale / h];
+            self.queue.write_buffer(&self.stats_ubo, 0, &pack_two_vec4(rect, [srgb_flag, 0.0, 0.0, 0.0]));
         }
 
         let tex = match self.surface.get_current_texture() {
@@ -776,9 +879,17 @@ impl Dx12StreamRenderer {
                     rpass.draw(0..4, 0..1);
                 }
             }
+            if let Some(ref stats) = self.stats_overlay {
+                rpass.set_pipeline(&self.overlay_pipeline);
+                rpass.set_bind_group(0, &stats.bind_group, &[]);
+                rpass.draw(0..4, 0..1);
+            }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(tex);
+        if std::mem::take(&mut self.unpresented_video) {
+            self.presented_frames += 1;
+        }
     }
 }
 
@@ -961,6 +1072,9 @@ fn create_nv12_textures(
 pub enum StreamKeyAction {
     ControllerChanged(ControllerState),
     CycleFrame(i8),
+    ToggleStats,
+    ToggleMouseCapture,
+    OpenInputProfiles,
     ToggleFrame,
     ToggleFullscreen,
 }
@@ -968,21 +1082,33 @@ pub enum StreamKeyAction {
 #[derive(Default)]
 pub struct KeyboardController {
     held: HashSet<KeyCode>,
-    mouse_cross: bool,
+    profile: crate::input_profiles::Profile,
+    mouse_left: bool,
+    mouse_right: bool,
+    wheel_pulse: Option<(Action, Instant)>,
+    pending_motion: [f64; 2],
+    mouse_axis: [i16; 2],
+    mouse_flush: Option<Instant>,
+    mouse_rest: Option<Instant>,
 }
 
 impl KeyboardController {
+    fn with_profile(profile: crate::input_profiles::Profile) -> Self {
+        Self { profile, ..Self::default() }
+    }
+
     pub fn handle_key(&mut self, code: KeyCode, state: ElementState) -> StreamKeyAction {
         let pressed = state == ElementState::Pressed;
         if pressed {
             match code {
+                KeyCode::F2 if self.held.insert(code) => return StreamKeyAction::ToggleMouseCapture,
+                KeyCode::F3 if self.held.insert(code) => return StreamKeyAction::ToggleStats,
+                KeyCode::F4 if self.held.insert(code) => return StreamKeyAction::OpenInputProfiles,
                 KeyCode::F7 if self.held.insert(code) => return StreamKeyAction::CycleFrame(-1),
                 KeyCode::F8 if self.held.insert(code) => return StreamKeyAction::CycleFrame(1),
                 KeyCode::F9 => return StreamKeyAction::ToggleFrame,
                 KeyCode::F11 => return StreamKeyAction::ToggleFullscreen,
-                _ => {
-                    self.held.insert(code);
-                }
+                _ => { self.held.insert(code); }
             }
         } else {
             self.held.remove(&code);
@@ -991,83 +1117,101 @@ impl KeyboardController {
     }
 
     pub fn handle_primary_mouse(&mut self, state: ElementState) -> ControllerState {
-        self.mouse_cross = state == ElementState::Pressed;
+        self.mouse_left = state == ElementState::Pressed;
         self.to_controller_state()
     }
 
-    pub fn release_all(&mut self) -> Option<ControllerState> {
-        if self.held.is_empty() && !self.mouse_cross {
-            return None;
-        }
-        self.held.clear();
-        self.mouse_cross = false;
+    pub fn handle_secondary_mouse(&mut self, state: ElementState) -> ControllerState {
+        self.mouse_right = state == ElementState::Pressed;
+        self.to_controller_state()
+    }
+
+    pub fn wheel(&mut self, upwards: bool, now: Instant) -> Option<ControllerState> {
+        let action = if upwards { self.profile.wheel_up } else { self.profile.wheel_down };
+        if action == Action::None { return None; }
+        self.wheel_pulse = Some((action, now + Duration::from_millis(100)));
         Some(self.to_controller_state())
+    }
+
+    fn mouse_motion(&mut self, x: f64, y: f64, now: Instant) {
+        if !x.is_finite() || !y.is_finite() || (x == 0.0 && y == 0.0) { return; }
+        self.pending_motion[0] = (self.pending_motion[0] + x).clamp(-512.0, 512.0);
+        self.pending_motion[1] = (self.pending_motion[1] + y).clamp(-512.0, 512.0);
+        self.mouse_flush.get_or_insert(now + Duration::from_millis(8));
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        [self.wheel_pulse.map(|(_, when)| when), self.mouse_flush, self.mouse_rest]
+            .into_iter().flatten().min()
+    }
+
+    pub fn tick(&mut self, now: Instant) -> Option<ControllerState> {
+        let mut changed = false;
+        if self.wheel_pulse.is_some_and(|(_, when)| when <= now) {
+            self.wheel_pulse = None;
+            changed = true;
+        }
+        if self.mouse_flush.is_some_and(|when| when <= now) {
+            let gain = 2300.0 * self.profile.sensitivity;
+            let sign = if self.profile.invert_y { -1.0 } else { 1.0 };
+            self.mouse_axis = [
+                (self.pending_motion[0] * gain).clamp(-32767.0, 32767.0) as i16,
+                (self.pending_motion[1] * gain * sign).clamp(-32767.0, 32767.0) as i16,
+            ];
+            self.pending_motion = [0.0; 2];
+            self.mouse_flush = None;
+            self.mouse_rest = Some(now + Duration::from_millis(48));
+            changed = true;
+        } else if self.mouse_rest.is_some_and(|when| when <= now) {
+            self.mouse_axis = [0; 2];
+            self.mouse_rest = None;
+            changed = true;
+        }
+        changed.then(|| self.to_controller_state())
+    }
+
+    pub fn release_all(&mut self) -> Option<ControllerState> {
+        let had_input = !self.held.is_empty() || self.mouse_left || self.mouse_right
+            || self.next_deadline().is_some();
+        self.held.clear();
+        self.mouse_left = false;
+        self.mouse_right = false;
+        self.wheel_pulse = None;
+        self.mouse_flush = None;
+        self.mouse_rest = None;
+        self.pending_motion = [0.0; 2];
+        self.mouse_axis = [0; 2];
+        had_input.then(ControllerState::default)
     }
 
     pub fn to_controller_state(&self) -> ControllerState {
         let mut st = ControllerState::default();
-        let has = |k: KeyCode| self.held.contains(&k);
-
-        if self.mouse_cross || has(KeyCode::Enter) || has(KeyCode::Space) {
-            st.buttons |= btn::CROSS;
+        let mut direction = [false; 8];
+        if self.held.contains(&KeyCode::F1) { st.buttons |= btn::PS; }
+        for action in self.held.iter().filter_map(|code| self.profile.keys.get(code)) {
+            let index = match *action {
+                Action::LeftUp => 0, Action::LeftDown => 1,
+                Action::LeftLeft => 2, Action::LeftRight => 3,
+                Action::RightUp => 4, Action::RightDown => 5,
+                Action::RightLeft => 6, Action::RightRight => 7,
+                other => { other.button(&mut st); continue; }
+            };
+            direction[index] = true;
         }
-        if has(KeyCode::Backspace) || has(KeyCode::KeyC) || has(KeyCode::Escape) {
-            st.buttons |= btn::CIRCLE;
-        }
-        if has(KeyCode::KeyQ) {
-            st.buttons |= btn::SQUARE;
-        }
-        if has(KeyCode::KeyE) {
-            st.buttons |= btn::TRIANGLE;
-        }
-        if has(KeyCode::ArrowUp) {
-            st.buttons |= btn::DPAD_UP;
-        }
-        if has(KeyCode::ArrowDown) {
-            st.buttons |= btn::DPAD_DOWN;
-        }
-        if has(KeyCode::ArrowLeft) {
-            st.buttons |= btn::DPAD_LEFT;
-        }
-        if has(KeyCode::ArrowRight) {
-            st.buttons |= btn::DPAD_RIGHT;
-        }
-        if has(KeyCode::KeyZ) || has(KeyCode::BracketLeft) {
-            st.buttons |= btn::L1;
-        }
-        if has(KeyCode::KeyV) || has(KeyCode::BracketRight) {
-            st.buttons |= btn::R1;
-        }
-        if has(KeyCode::Digit1) {
-            st.l2_state = 255;
-        }
-        if has(KeyCode::Digit3) {
-            st.r2_state = 255;
-        }
-        if has(KeyCode::KeyM) || has(KeyCode::Tab) {
-            st.buttons |= btn::OPTIONS;
-        }
-        if has(KeyCode::KeyN) {
-            st.buttons |= btn::SHARE;
-        }
-        if has(KeyCode::KeyT) {
-            st.buttons |= btn::TOUCHPAD;
-        }
-        if has(KeyCode::Home) || has(KeyCode::KeyP) {
-            st.buttons |= btn::PS;
-        }
-
-        let lx = (has(KeyCode::KeyD) as i32) - (has(KeyCode::KeyA) as i32);
-        let ly = (has(KeyCode::KeyS) as i32) - (has(KeyCode::KeyW) as i32);
-        let rx = (has(KeyCode::KeyL) as i32) - (has(KeyCode::KeyJ) as i32);
-        let ry = (has(KeyCode::KeyK) as i32) - (has(KeyCode::KeyI) as i32);
-        st.left_x = (lx * 32767) as i16;
-        st.left_y = (ly * 32767) as i16;
-        st.right_x = (rx * 32767) as i16;
-        st.right_y = (ry * 32767) as i16;
+        if self.mouse_left { self.profile.mouse_left.button(&mut st); }
+        if self.mouse_right { self.profile.mouse_right.button(&mut st); }
+        if let Some((action, _)) = self.wheel_pulse { action.button(&mut st); }
+        let axis = |positive: usize, negative: usize| {
+            (direction[positive] as i16 - direction[negative] as i16) * 32767
+        };
+        st.left_x = axis(3, 2);
+        st.left_y = axis(1, 0);
+        st.right_x = axis(7, 6).saturating_add(self.mouse_axis[0]);
+        st.right_y = axis(5, 4).saturating_add(self.mouse_axis[1]);
         st
     }
 }
+
 
 fn deadzone_axis(v: i16, dz: i16) -> i16 {
     if v.abs() < dz {
@@ -1174,11 +1318,64 @@ pub struct StreamWindow {
     pub window: Arc<Window>,
     renderer: Dx12StreamRenderer,
     pub keyboard: KeyboardController,
+    mouse_captured: bool,
     pub frame_on: bool,
     pub show_frame_in_fs: bool,
+    stats_visible: bool,
+    stats: StreamStats,
+}
+
+impl Drop for StreamWindow {
+    fn drop(&mut self) {
+        if self.mouse_captured {
+            let _ = self.window.set_cursor_grab(false);
+            self.window.set_cursor_visible(true);
+        }
+    }
 }
 
 impl StreamWindow {
+    pub fn release_profile_input(&mut self) -> Option<ControllerState> {
+        if self.mouse_captured {
+            let _ = self.window.set_cursor_grab(false);
+            self.window.set_cursor_visible(true);
+            self.mouse_captured = false;
+        }
+        self.keyboard.release_all()
+    }
+
+    pub fn reload_input_profile(&mut self) -> Option<ControllerState> {
+        let released = self.release_profile_input();
+        self.keyboard.profile = crate::input_profiles::active();
+        released
+    }
+
+    pub fn toggle_mouse_capture(&mut self) -> Option<ControllerState> {
+        if self.mouse_captured {
+            let _ = self.window.set_cursor_grab(false);
+            self.window.set_cursor_visible(true);
+            self.mouse_captured = false;
+            self.keyboard.mouse_flush = None;
+            self.keyboard.mouse_rest = None;
+            self.keyboard.pending_motion = [0.0; 2];
+            self.keyboard.mouse_axis = [0; 2];
+            return Some(self.keyboard.to_controller_state());
+        }
+        if self.keyboard.profile.mouse_stick && self.window.is_focused() {
+            if self.window.set_cursor_grab(true).is_ok() {
+                self.window.set_cursor_visible(false);
+                self.mouse_captured = true;
+            }
+        }
+        None
+    }
+
+    pub fn captured_mouse_motion(&mut self, x: f64, y: f64) {
+        if self.mouse_captured && self.window.is_focused() {
+            self.keyboard.mouse_motion(x, y, Instant::now());
+        }
+    }
+
     pub fn open<T>(
         target: &EventLoopWindowTarget<T>,
         title: &str,
@@ -1211,9 +1408,12 @@ impl StreamWindow {
         let mut sw = Self {
             window,
             renderer,
-            keyboard: KeyboardController::default(),
+            keyboard: KeyboardController::with_profile(crate::input_profiles::active()),
+            mouse_captured: false,
             frame_on,
             show_frame_in_fs: false,
+            stats_visible: false,
+            stats: StreamStats::default(),
         };
         sw.render();
         Ok(sw)
@@ -1225,6 +1425,23 @@ impl StreamWindow {
 
     pub fn resize(&mut self, w: u32, h: u32) {
         self.renderer.resize(w, h);
+        self.render();
+    }
+
+    pub fn apply_stats(&mut self, mut stats: StreamStats) -> StreamStats {
+        let frames = std::mem::take(&mut self.renderer.presented_frames);
+        stats.presented_fps = (frames as f64 / stats.sample_secs.max(0.001)).round() as u64;
+        self.stats = stats;
+        if self.stats_visible {
+            self.renderer.set_stats_overlay(Some(self.stats));
+            self.render();
+        }
+        stats
+    }
+
+    pub fn toggle_stats(&mut self) {
+        self.stats_visible = !self.stats_visible;
+        self.renderer.set_stats_overlay(self.stats_visible.then_some(self.stats));
         self.render();
     }
 
@@ -1331,6 +1548,27 @@ mod tests {
     }
 
     #[test]
+    fn f1_ps_and_f3_stats_are_independent() {
+        let mut kb = KeyboardController::default();
+        assert!(matches!(kb.handle_key(KeyCode::F1, ElementState::Pressed), StreamKeyAction::ControllerChanged(st) if (st.buttons & btn::PS) != 0));
+        assert!(matches!(kb.handle_key(KeyCode::F3, ElementState::Pressed), StreamKeyAction::ToggleStats));
+        assert!(matches!(kb.handle_key(KeyCode::F3, ElementState::Pressed), StreamKeyAction::ControllerChanged(st) if (st.buttons & btn::PS) != 0));
+        kb.handle_key(KeyCode::KeyP, ElementState::Pressed);
+        assert!(matches!(kb.handle_key(KeyCode::F1, ElementState::Released), StreamKeyAction::ControllerChanged(st) if (st.buttons & btn::PS) != 0));
+        assert!(matches!(kb.handle_key(KeyCode::KeyP, ElementState::Released), StreamKeyAction::ControllerChanged(st) if (st.buttons & btn::PS) == 0));
+        kb.handle_key(KeyCode::F3, ElementState::Released);
+        assert!(matches!(kb.handle_key(KeyCode::F3, ElementState::Pressed), StreamKeyAction::ToggleStats));
+    }
+
+    #[test]
+    fn stats_overlay_has_visible_glyphs_and_bounded_dimensions() {
+        let spec = stats_bitmap(StreamStats { received_fps: 60, decoded_fps: 58, presented_fps: 57, video_kbps: 18_000, ping_ms: Some(12), sample_secs: 1.0 });
+        assert!(spec.width < 520 && spec.height == 50);
+        assert_eq!(spec.rgba.len(), (spec.width * spec.height * 4) as usize);
+        assert!(spec.rgba.chunks_exact(4).any(|p| p == [229, 244, 255, 255]));
+    }
+
+    #[test]
     fn primary_click_maps_to_cross_without_sticking_or_clearing_enter() {
         let mut kb = KeyboardController::default();
         assert_ne!(kb.handle_primary_mouse(ElementState::Pressed).buttons & btn::CROSS, 0);
@@ -1379,6 +1617,33 @@ mod tests {
             StreamKeyAction::ToggleFullscreen
         ));
     }
+
+    #[test]
+    fn input_profile_hotkeys_do_not_reach_ps5_and_mouse_recenters() {
+        let mut kb = KeyboardController::default();
+        assert!(matches!(kb.handle_key(KeyCode::F2, ElementState::Pressed), StreamKeyAction::ToggleMouseCapture));
+        assert!(matches!(kb.handle_key(KeyCode::F2, ElementState::Pressed), StreamKeyAction::ControllerChanged(st) if st.buttons == 0));
+        kb.handle_key(KeyCode::F2, ElementState::Released);
+        assert!(matches!(kb.handle_key(KeyCode::F4, ElementState::Pressed), StreamKeyAction::OpenInputProfiles));
+        assert!(matches!(kb.handle_key(KeyCode::F4, ElementState::Pressed), StreamKeyAction::ControllerChanged(st) if st.buttons == 0));
+        kb.handle_key(KeyCode::F4, ElementState::Released);
+        kb.handle_key(KeyCode::KeyW, ElementState::Pressed);
+        let now = Instant::now();
+        kb.mouse_motion(4.0, -2.0, now);
+        assert!(kb.tick(now).is_none());
+        let driven = kb.tick(now + Duration::from_millis(8)).unwrap();
+        assert!(driven.right_x > 0 && driven.right_y < 0 && driven.left_y < 0);
+        let settled = kb.tick(now + Duration::from_millis(56)).unwrap();
+        assert_eq!((settled.right_x, settled.right_y), (0, 0));
+        assert!(settled.left_y < 0);
+        kb.profile.wheel_up = Action::Button(btn::L1);
+        assert_ne!(kb.wheel(true, now).unwrap().buttons & btn::L1, 0);
+        assert_eq!(kb.tick(now + Duration::from_millis(100)).unwrap().buttons & btn::L1, 0);
+        kb.handle_primary_mouse(ElementState::Pressed);
+        assert_eq!(kb.release_all().unwrap(), ControllerState::default());
+        assert_eq!(kb.next_deadline(), None);
+    }
+
 
     #[test]
     fn instancia_wgpu_solo_dx12() {

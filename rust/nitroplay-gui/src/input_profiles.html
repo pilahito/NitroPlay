@@ -1,0 +1,113 @@
+<template id="nitro-profile-template">
+<div class="card" id="input-profiles-card" style="scroll-margin-top:16px">
+  <h2 tabindex="-1" style="margin-top:0" id="np-controls-title">Perfiles de teclado y ratón</h2>
+  <p>Selecciona un perfil por juego. <b>F2</b> captura o suelta el ratón del vídeo. <b>F4</b> vuelve a estos ajustes.</p>
+  <div class="fila">
+    <label>Perfil activo <select id="np-profile-select"></select></label>
+    <label>Nombre del perfil <input id="np-profile-name" maxlength="60" placeholder="Ej. Fortnite" /></label>
+    <button class="s" id="np-profile-new" type="button">Duplicar perfil</button>
+  </div>
+  <p class="small">Cada acción se envía como un control del mando PS. M usa el panel táctil por defecto: abrirá el mapa solo si el juego lo asigna a ese botón.</p>
+  <div class="fila" id="np-binding-rows" style="align-items:end"></div>
+  <details style="margin:14px 0">
+    <summary>Editar otras teclas (JSON)</summary>
+    <p class="small">Usa códigos de tecla como KeyG, Tab, Space o Digit1. Los atajos F1–F11 de la app no se remapean.</p>
+    <textarea id="np-profile-json" spellcheck="false" aria-label="JSON del perfil" style="width:100%;height:166px;margin-top:8px;color:#eef2fb;background:#121b2c;border:1px solid var(--border);border-radius:8px;padding:8px"></textarea>
+    <button class="s" id="np-profile-json-apply" type="button">Usar este JSON</button>
+  </details>
+  <div class="fila">
+    <label>Importar perfil JSON <input type="file" id="np-profile-file" accept="application/json,.json" /></label>
+    <button class="p" id="np-profile-save" type="button">Guardar y activar</button>
+  </div>
+  <p id="np-profile-status" role="status" class="small"></p>
+</div>
+</template>
+<script>
+(function(){
+  var host=document.getElementById("mando"), template=document.getElementById("nitro-profile-template");
+  if(!host||!template)return;
+  host.appendChild(template.content.cloneNode(true));
+  var pd=null;
+  var el=function(id){return document.getElementById(id);};
+  var keys=[["KeyW","W (delante)","move_up"],["KeyS","S (atrás)","move_down"],["KeyA","A (izquierda)","move_left"],["KeyD","D (derecha)","move_right"],["Tab","Tab","options"],["KeyM","M (mapa)","touchpad"]];
+  var mouse=[["mouse_left","Clic izquierdo","cross"],["mouse_right","Clic derecho","none"],["wheel_up","Rueda ↑","none"],["wheel_down","Rueda ↓","none"]];
+  var actions=[["none","Sin acción"],["cross","X"],["circle","Círculo"],["square","Cuadrado"],["triangle","Triángulo"],["l1","L1"],["r1","R1"],["l2","L2"],["r2","R2"],["l3","L3"],["r3","R3"],["options","Options"],["share","Share"],["touchpad","Panel táctil"],["ps","PS"],["dpad_up","Cruceta ↑"],["dpad_down","Cruceta ↓"],["dpad_left","Cruceta ←"],["dpad_right","Cruceta →"]];
+  var axes=[["move_up","Mover ↑"],["move_down","Mover ↓"],["move_left","Mover ←"],["move_right","Mover →"],["look_up","Mirar ↑"],["look_down","Mirar ↓"],["look_left","Mirar ←"],["look_right","Mirar →"]];
+  var status=function(t){el("np-profile-status").textContent=t||"";};
+  var byProfile=function(){return pd && pd.profiles[pd.active];};
+  function syncJson(){el("np-profile-json").value=JSON.stringify(byProfile()||{},null,2);}
+  function makeInput(id,label,value,onChange){
+    var l=document.createElement("label"),s=document.createElement("select");
+    l.textContent=label; s.id="np-select-"+id;
+    (id.indexOf("Key")===0||id==="Tab"?actions.concat(axes):actions).forEach(function(pair){var o=document.createElement("option");o.value=pair[0];o.textContent=pair[1];s.appendChild(o);});
+    s.value=value;s.onchange=function(){onChange(s.value);syncJson();};l.appendChild(s);
+    el("np-binding-rows").appendChild(l);
+  }
+  function draw(){
+    if(!pd)return;
+    var active=pd.active,sel=el("np-profile-select"),profile=byProfile(),row=el("np-binding-rows");
+    sel.replaceChildren();row.replaceChildren();
+    Object.keys(pd.profiles).forEach(function(name){var o=document.createElement("option");o.value=name;o.textContent=name;sel.appendChild(o);});
+    sel.value=active; if(!profile.keys)profile.keys={};
+    keys.forEach(function(k){makeInput(k[0],k[1],profile.keys[k[0]]||k[2],function(v){profile.keys[k[0]]=v;});});
+    mouse.forEach(function(k){makeInput(k[0],k[1],profile[k[0]]||k[2],function(v){profile[k[0]]=v;});});
+    var checks=[["mouse_stick","Ratón = stick derecho al capturarlo",true],["invert_y","Invertir eje vertical",false]];
+    checks.forEach(function(k){
+      var l=document.createElement("label"),t=document.createElement("input");t.type="checkbox";
+      t.checked=profile[k[0]]===undefined?k[2]:profile[k[0]];t.onchange=function(){profile[k[0]]=t.checked;syncJson();};
+      l.appendChild(t);l.appendChild(document.createTextNode(k[1]));row.appendChild(l);
+    });
+    var sl=document.createElement("label"),s=document.createElement("input");
+    sl.textContent="Sensibilidad del ratón";s.type="number";s.min="0.1";s.max="4";s.step="0.1";s.value=String(profile.sensitivity||1);
+    s.onchange=function(){if(Number.isFinite(s.valueAsNumber)&&s.checkValidity()){profile.sensitivity=s.valueAsNumber;syncJson();}};
+    sl.appendChild(s);row.appendChild(sl);syncJson();
+  }
+  function checkProfile(value){
+    if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("Se esperaba un perfil en JSON.");
+    if(value.keys!==undefined && (!value.keys||typeof value.keys!=="object"||Array.isArray(value.keys)))throw new Error("keys debe ser un objeto.");
+  }
+  function acceptProfile(value){
+    checkProfile(value);
+    pd.profiles[pd.active]=value;draw();status("Cambios pendientes: pulsa Guardar y activar.");
+  }
+  window.nitroProfileResult=function(result){
+    if(result.data){
+      pd=result.data;
+      // Use a null prototype so names from imported user data cannot become special JS properties.
+      pd.profiles=Object.assign(Object.create(null),pd.profiles);
+      draw();
+    }
+    status(result.message);
+  };
+  window.openInputProfiles=function(){
+    if(typeof go==="function")go("mando");
+    var card=el("input-profiles-card");
+    card.scrollIntoView({block:"start"});el("np-controls-title").focus({preventScroll:true});
+  };
+  el("np-profile-select").onchange=function(){if(!pd)return;pd.active=this.value;draw();status("Pulsa Guardar y activar para aplicar el perfil.");};
+  el("np-profile-new").onclick=function(){
+    if(!pd)return;
+    var name=el("np-profile-name").value.trim();
+    if(!name||Object.hasOwn(pd.profiles,name)){status("Escribe un nombre nuevo.");return;}
+    if(Object.keys(pd.profiles).length>=20){status("Máximo: 20 perfiles.");return;}
+    pd.profiles[name]=JSON.parse(JSON.stringify(byProfile()));pd.active=name;el("np-profile-name").value="";draw();
+    status("Perfil creado. Pulsa Guardar y activar para conservarlo.");
+  };
+  el("np-profile-json-apply").onclick=function(){try{if(pd)acceptProfile(JSON.parse(el("np-profile-json").value));}catch(e){status(e.message);}};
+  el("np-profile-save").onclick=function(){if(pd){send("input-profile-save:"+JSON.stringify(pd));}};
+  el("np-profile-file").onchange=async function(){
+    var file=this.files[0];this.value="";
+    if(!file||!pd)return;
+    if(file.size>32768){status("El archivo excede 32 KB.");return;}
+    try {
+      if(Object.keys(pd.profiles).length>=20)throw new Error("Máximo: 20 perfiles.");
+      var value=JSON.parse(await file.text());checkProfile(value);
+      var base=file.name.replace(/\.json$/i,"").replace(/[\u0000-\u001f\u007f]/g,"").trim().slice(0,20)||"Importado";
+      var name=base,n=2;
+      while(Object.hasOwn(pd.profiles,name))name=base+" "+n++;
+      pd.profiles[name]=value;pd.active=name;draw();status("Perfil importado sin sustituir el anterior. Pulsa Guardar y activar.");
+    }catch(e){status(e.message);}
+  };
+  send("input-profile-load");
+})();
+</script>

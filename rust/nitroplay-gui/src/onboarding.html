@@ -1,0 +1,89 @@
+<style>
+#npGuide {width:min(580px,calc(100% - 32px)); max-height:calc(100% - 36px); overflow:auto;
+  border:1px solid var(--border); border-radius:20px; padding:24px;
+  background:var(--bg); color:#eef2ff; box-shadow:0 24px 80px #000b}
+#npGuide::backdrop {background:#050a14bb}
+#npGuide header {display:flex; align-items:start; justify-content:space-between; gap:12px}
+#npGuide h2 {margin:0; font-size:24px}
+#npGuide .np-guide-progress {margin:12px 0; color:#c8d0ea}
+#npGuide progress {width:100%; height:9px; accent-color:var(--accent)}
+#npGuide ol {list-style:none; margin:16px 0; padding:0; display:grid; gap:8px}
+#npGuide li {display:grid; grid-template-columns:24px minmax(0,1fr) auto; align-items:start; gap:10px; padding:10px;
+  background:var(--panel); border:1px solid var(--border); border-radius:10px}
+#npGuide li input {margin:3px 0 0; width:17px; height:17px; accent-color:var(--accent)}
+#npGuide li small {display:block; margin-top:3px; color:#c8d0ea; line-height:1.35}
+#npGuide li button {padding:6px 9px; white-space:nowrap; font-size:12px}
+#npGuide footer {display:flex; flex-wrap:wrap; gap:10px; justify-content:end}
+@media (max-width:480px) {#npGuide {padding:14px} #npGuide li {grid-template-columns:24px minmax(0,1fr)} #npGuide li button {grid-column:2; justify-self:start}}
+</style>
+<dialog id="npGuide" aria-labelledby="npGuideTitle" aria-describedby="npGuideIntro">
+<header><h2 id="npGuideTitle">Primeros pasos en NitroPlay</h2><button class="s" id="npGuideClose" type="button" aria-label="Cerrar la guía">×</button></header>
+<p id="npGuideIntro">Configura solo lo que necesites. Puedes volver a esta guía desde Acerca de.</p>
+<progress id="npGuideBar" max="5" value="0" aria-label="Progreso de la guía"></progress>
+<p class="np-guide-progress" id="npGuideProgress" aria-live="polite">0 de 5 pasos revisados</p>
+<ol>
+  <li><input id="npGuideAccount" type="checkbox"><label for="npGuideAccount"><b>Cuenta y PS5</b><small>Revisa tu cuenta PSN, busca la consola en tu red y vincúlala con el PIN que muestra la PS5.</small></label><button class="s" type="button" data-guide-tab="consola">Ir a Consola</button></li>
+  <li><input id="npGuideStart" type="checkbox"><label for="npGuideStart"><b>Conectar y ver pantalla</b><small>Desde Inicio puedes arrancar la transmisión y abrir la ventana de vídeo.</small></label><button class="s" type="button" data-guide-tab="inicio">Ir a Inicio</button></li>
+  <li><input id="npGuideControls" type="checkbox"><label for="npGuideControls"><b>Mando, teclado y ratón</b><small>Consulta los mandos compatibles, las teclas y los atajos de la ventana de vídeo.</small></label><button class="s" type="button" data-guide-tab="mando">Ver Mando</button></li>
+  <li><input id="npGuideQuality" type="checkbox"><label for="npGuideQuality"><b>Imagen y rendimiento</b><small>Ajusta resolución, FPS, bitrate y color. Si hay saltos, prueba primero 720p con H.264.</small></label><button class="s" type="button" data-guide-tab="config">Ver Configuración</button></li>
+  <li><input id="npGuideUpdates" type="checkbox"><label for="npGuideUpdates"><b>Actualizar sin reinstalar</b><small>Novedades actualiza el ejecutable que ya usas. No necesitas instalar otra copia.</small></label><button class="s" type="button" data-guide-tab="updates">Ver Novedades</button></li>
+</ol>
+<footer><button class="s" id="npGuideLater" type="button">Ahora no</button><button class="p" id="npGuideDone" type="button">Entendido</button></footer>
+</dialog>
+<script>
+(function(){
+  "use strict";
+  var dialog=document.getElementById("npGuide");
+  var checks=Array.from(dialog.querySelectorAll('input[type="checkbox"]'));
+  var seen="__ONBOARDING_SEEN__"==="true";
+  var previousFocus=null;
+  var pending=false;
+  function refresh(){
+    var count=checks.filter(function(box){return box.checked}).length;
+    document.getElementById("npGuideBar").value=count;
+    document.getElementById("npGuideProgress").textContent=count+" de "+checks.length+" pasos revisados";
+  }
+  function markSeen(){
+    if(seen)return;
+    seen=true;
+    if(typeof window.ipc!=="undefined")window.ipc.postMessage("onboarding-seen");
+  }
+  function dismiss(){
+    markSeen();
+    if(dialog.open)dialog.close();
+  }
+  window.openNitroGuide=function(){
+    if(dialog.open||pending)return;
+    var boot=document.getElementById("boot");
+    var app=document.getElementById("app");
+    if((boot&&!boot.hidden)||(app&&app.hasAttribute("inert"))){
+      pending=true;
+      var observer=new MutationObserver(function(){
+        if((!boot||boot.hidden)&&(!app||!app.hasAttribute("inert"))){
+          observer.disconnect(); pending=false; window.openNitroGuide();
+        }
+      });
+      if(boot)observer.observe(boot,{attributes:true,attributeFilter:["hidden"]});
+      if(app)observer.observe(app,{attributes:true,attributeFilter:["inert"]});
+      return;
+    }
+    previousFocus=document.activeElement;
+    refresh();
+    dialog.showModal();
+  };
+  checks.forEach(function(box){box.addEventListener("change",refresh);});
+  ["npGuideClose","npGuideLater","npGuideDone"].forEach(function(id){
+    document.getElementById(id).addEventListener("click",dismiss);
+  });
+  dialog.addEventListener("cancel",function(e){e.preventDefault();e.stopPropagation();dismiss();});
+  dialog.addEventListener("close",function(){if(previousFocus&&document.contains(previousFocus))previousFocus.focus();});
+  dialog.querySelectorAll("[data-guide-tab]").forEach(function(button){
+    button.addEventListener("click",function(){
+      var tab=button.getAttribute("data-guide-tab");
+      dismiss();
+      if(typeof window.go==="function")window.go(tab);
+    });
+  });
+  if(!seen)window.openNitroGuide();
+})();
+</script>

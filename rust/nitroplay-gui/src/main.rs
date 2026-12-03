@@ -8,6 +8,9 @@
 mod stream_window;
 #[cfg(windows)]
 mod video_decoder;
+mod stream_audio;
+mod stream_ping;
+mod input_profiles;
 
 use nitroplay_core::discovery::{
     scan_lan_with_targets, user_credential_from_regist_key, wakeup, ConsoleState, Generation,
@@ -47,7 +50,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use tao::{
-    event::{Event, WindowEvent},
+    event::{DeviceEvent, Event, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
     window::{Fullscreen, Icon, WindowBuilder},
 };
@@ -90,9 +93,11 @@ enum UiEvent {
         sharpness: f32,
     },
     StreamVideoFrame(video_decoder::Nv12Frame),
+    StreamStats(stream_window::StreamStats),
     RefreshStreamFrame,
     FocusStreamWindow,
     ShowMainWindow,
+    InputProfilesChanged(String, bool),
     ToggleStreamFullscreen,
     ToggleStreamFrame,
     CloseStreamWindow,
@@ -814,6 +819,7 @@ fn render(tab: &str, error: Option<&str>) -> String {
         .filter(|n| *n <= 40)
         .unwrap_or(14);
     let pre = get_key("prerelease").map(|v| v == "1").unwrap_or(false);
+    let onboarding_seen = get_key("onboarding-seen").as_deref() == Some("1") || account != "_";
     let frame_json = format!("{{\"id\":\"{frame}\",\"on\":{frame_on},\"th\":{frame_th}}}");
     UI.replace("__FRAME__", &frame_json)
         .replace("__QUALITY__", &quality)
@@ -824,6 +830,9 @@ fn render(tab: &str, error: Option<&str>) -> String {
         .replace("__BG__", &bg)
         .replace("__VER__", APP_VERSION)
         .replace("__PRE__", if pre { "true" } else { "false" })
+        .replace("</body>", concat!(include_str!("input_profiles.html"), "\n</body>"))
+        .replace("<!--NITROPLAY_ONBOARDING-->", include_str!("onboarding.html"))
+        .replace("__ONBOARDING_SEEN__", if onboarding_seen { "true" } else { "false" })
 }
 
 fn fetch_account_id(code: &str) -> Result<String, String> {
@@ -990,13 +999,14 @@ fn video_profile_from_config() -> VideoProfile {
     let q = get_key("quality")
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .unwrap_or_else(|| json!({}));
-    let hdr = q.get("hdr").and_then(|v| v.as_bool()).unwrap_or(false);
+    let hdr_requested = q.get("hdr").and_then(|v| v.as_bool()).unwrap_or(false);
     let codec_str = q.get("codec").and_then(|v| v.as_str()).unwrap_or("h264");
-    let mut codec = match (codec_str, hdr) {
-        ("h265", true) => VideoCodec::H265Hdr,
-        ("h265", false) => VideoCodec::H265,
-        _ => VideoCodec::H264,
-    };
+    // NV12 and the current DX12 presentation path are SDR. Do not request
+    // console HDR until P010 + PQ output or a verified tone mapper is available.
+    if hdr_requested {
+        log_line("Vídeo: HDR solicitado en ajustes antiguos; usando SDR para evitar colores incorrectos.");
+    }
+    let mut codec = if codec_str == "h265" { VideoCodec::H265 } else { VideoCodec::H264 };
     if codec != VideoCodec::H264 && !video_decoder::MfVideoDecoder::supports_codec(codec) {
         codec = VideoCodec::H264;
     }
@@ -1048,11 +1058,6 @@ fn video_color_preference() -> String {
     let q = get_key("quality")
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .unwrap_or_else(|| json!({}));
-    if q.get("hdr").and_then(|v| v.as_bool()).unwrap_or(false)
-        && q.get("codec").and_then(|v| v.as_str()) == Some("h265")
-    {
-        return "natural".into(); // no aplicar un realce SDR a una señal solicitada como HDR
-    }
     match q.get("color").and_then(|v| v.as_str()) {
         Some("natural") => "natural",
         Some("vivid") => "vivid",
@@ -1143,13 +1148,16 @@ fn spawn_takion_worker(
 
     std::thread::spawn(move || {
         let mut decoder: Option<video_decoder::MfVideoDecoder> = None;
+        let mut audio = None;
         let mut cur_codec = cfg.video.codec;
         let mut cur_w = cfg.video.width;
         let mut cur_h = cfg.video.height;
         let mut saved_header: Option<Vec<u8>> = None;
         let mut sent_header_with_idr = false;
         let mut configured = false;
+        let mut ping_probe = None;
         let mut video_received = 0u64;
+        let mut video_input_bytes = 0u64;
         let mut video_decoded = 0u64;
         let mut video_queued = 0u64;
         let mut decode_errors = 0u64;
@@ -1177,6 +1185,9 @@ fn spawn_takion_worker(
                     cur_h = height;
                     cur_codec = codec;
                     log_line(&format!("StreamEvent::Connected {width}x{height} {codec:?}"));
+                    if ping_probe.is_none() {
+                        ping_probe = Some(stream_ping::PingProbe::start(&cfg.host, Arc::clone(&stop_flag)));
+                    }
                     let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
                         "connected",
                         &format!("Streaming {width}x{height} ({codec:?}) en wgpu DX12."),
@@ -1228,6 +1239,7 @@ fn spawn_takion_worker(
                     ..
                 }) => {
                     video_received += 1;
+                    video_input_bytes += annex_b.len() as u64;
                     if !configured {
                         configured = true;
                         fps_tick = Instant::now();
@@ -1294,7 +1306,15 @@ fn spawn_takion_worker(
                         }
                     }
                 }
-                Ok(StreamEvent::AudioPacket(_)) | Ok(StreamEvent::DebugLog(_)) => {}
+                Ok(StreamEvent::AudioConfig(format)) => {
+                    let output = audio.get_or_insert_with(stream_audio::AudioPlayback::spawn);
+                    output.configure(format);
+                }
+                Ok(StreamEvent::AudioPacket(packet)) => {
+                    let output = audio.get_or_insert_with(stream_audio::AudioPlayback::spawn);
+                    output.packet(packet);
+                }
+                Ok(StreamEvent::DebugLog(_)) => {}
                 Ok(StreamEvent::Error(e)) => {
                     let _ = proxy.send_event(UiEvent::SessionUpdate(session_json(
                         "error",
@@ -1326,6 +1346,15 @@ fn spawn_takion_worker(
                 let input_fps = per_sec(video_received);
                 let decoded_fps = per_sec(video_decoded);
                 let queued_fps = per_sec(video_queued);
+                let video_kbps = (video_input_bytes as f64 * 8.0 / elapsed.as_secs_f64() / 1000.0).round() as u64;
+                let _ = proxy.send_event(UiEvent::StreamStats(stream_window::StreamStats {
+                    received_fps: input_fps,
+                    decoded_fps,
+                    presented_fps: 0,
+                    video_kbps,
+                    ping_ms: ping_probe.as_ref().and_then(stream_ping::PingProbe::last_ms),
+                    sample_secs: elapsed.as_secs_f64(),
+                }));
                 let status = format!(
                     "Vídeo {cur_w}x{cur_h} · {input_fps} FPS recibidos / {decoded_fps} decodificados / {queued_fps} enviados a pantalla"
                 );
@@ -1348,6 +1377,7 @@ fn spawn_takion_worker(
                     state, &status, &session_id, false, 0,
                 )));
                 video_received = 0;
+                video_input_bytes = 0;
                 video_decoded = 0;
                 video_queued = 0;
                 decode_errors = 0;
@@ -1547,8 +1577,19 @@ fn main() {
         })
         .with_ipc_handler(move |req| {
             let msg: &str = req.body();
-            if msg == "boot-mounted" {
+            if msg == "input-profile-load" {
+                let payload = json!({"data":input_profiles::document(),"message":""});
+                let _ = ipc_proxy.send_event(UiEvent::InputProfilesChanged(payload.to_string(), false));
+            } else if let Some(raw) = msg.strip_prefix("input-profile-save:") {
+                let (payload, saved) = match input_profiles::save(raw) {
+                    Ok(data) => (json!({"data":data,"message":"Perfil guardado y activo."}), true),
+                    Err(message) => (json!({"message":message}), false),
+                };
+                let _ = ipc_proxy.send_event(UiEvent::InputProfilesChanged(payload.to_string(), saved));
+            } else if msg == "boot-mounted" {
                 let _ = ipc_proxy.send_event(UiEvent::ShowMainWindow);
+            } else if msg == "onboarding-seen" {
+                set_key("onboarding-seen", "1");
             } else if msg == "login" {
                 let _ = ipc_proxy.send_event(UiEvent::Login);
             } else if msg == "scan" {
@@ -2144,8 +2185,28 @@ fn main() {
     let mut stream_win: Option<stream_window::StreamWindow> = None;
 
     event_loop.run(move |event, target, control_flow| {
-        *control_flow = ControlFlow::Wait;
+        *control_flow = stream_win.as_ref().and_then(|sw| sw.keyboard.next_deadline())
+            .map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         match event {
+            Event::UserEvent(UiEvent::InputProfilesChanged(payload, saved)) => {
+                if saved {
+                    if let Some(st) = stream_win.as_mut().and_then(|sw| sw.reload_input_profile()) {
+                        if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() { ctrl.set_state(st); }
+                    }
+                }
+                let _ = webview.evaluate_script(&format!("window.nitroProfileResult && window.nitroProfileResult({payload})"));
+            }
+            Event::DeviceEvent { event: DeviceEvent::MouseMotion { delta, .. }, .. } => {
+                if let Some(sw) = stream_win.as_mut() { sw.captured_mouse_motion(delta.0, delta.1); }
+            }
+            Event::MainEventsCleared => {
+                if let Some(sw) = stream_win.as_mut() {
+                    if let Some(st) = sw.keyboard.tick(Instant::now()) {
+                        if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() { ctrl.set_state(st); }
+                    }
+                    *control_flow = sw.keyboard.next_deadline().map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+                }
+            }
             Event::UserEvent(UiEvent::ShowMainWindow) => window.set_visible(true),
             Event::UserEvent(UiEvent::OpenStreamWindow {
                 width,
@@ -2188,6 +2249,11 @@ fn main() {
                 }
                 if let Some(ref mut sw) = stream_win {
                     sw.push_nv12(&frame);
+                }
+            }
+            Event::UserEvent(UiEvent::StreamStats(stats)) => {
+                if let Some(ref mut sw) = stream_win {
+                    sw.apply_stats(stats);
                 }
             }
             Event::UserEvent(UiEvent::RefreshStreamFrame) => {
@@ -2372,7 +2438,27 @@ fn main() {
                                 sw.resize(sz.width, sz.height);
                             }
                         }
-                        WindowEvent::MouseInput { state, button: tao::event::MouseButton::Left, .. } => {
+                        WindowEvent::MouseWheel { delta, .. } => {
+                            let vertical = match delta {
+                                MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                                MouseScrollDelta::PixelDelta(p) => p.y,
+                                _ => 0.0,
+                            };
+                            if vertical != 0.0 {
+                                if let Some(sw) = stream_win.as_mut() {
+                                    if let Some(st) = sw.keyboard.wheel(vertical > 0.0, Instant::now()) {
+                                        if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() { ctrl.set_state(st); }
+                                    }
+                                }
+                            }
+                        }
+                        WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => {
+                            if let Some(sw) = stream_win.as_mut() {
+                                let st = sw.keyboard.handle_secondary_mouse(state);
+                                if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() { ctrl.set_state(st); }
+                            }
+                        }
+                        WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                             if let Some(ref mut sw) = stream_win {
                                 let st = sw.keyboard.handle_primary_mouse(state);
                                 if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() {
@@ -2381,7 +2467,7 @@ fn main() {
                             }
                         }
                         WindowEvent::Focused(false) => {
-                            if let Some(st) = stream_win.as_mut().and_then(|sw| sw.keyboard.release_all()) {
+                            if let Some(st) = stream_win.as_mut().and_then(|sw| sw.release_profile_input()) {
                                 if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() {
                                     ctrl.set_state(st);
                                 }
@@ -2390,6 +2476,22 @@ fn main() {
                         WindowEvent::KeyboardInput { event: kev, .. } => {
                             if let Some(ref mut sw) = stream_win {
                                 match sw.keyboard.handle_key(kev.physical_key, kev.state) {
+                                    stream_window::StreamKeyAction::ToggleMouseCapture => {
+                                        if let Some(st) = sw.toggle_mouse_capture() {
+                                            if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() { ctrl.set_state(st); }
+                                        }
+                                    }
+                                    stream_window::StreamKeyAction::OpenInputProfiles => {
+                                        if let Some(st) = sw.release_profile_input() {
+                                            if let Some(ctrl) = ctrl_exit.lock().unwrap().as_ref() { ctrl.set_state(st); }
+                                        }
+                                        window.set_visible(true);
+                                        window.set_focus();
+                                        let _ = webview.evaluate_script("window.openInputProfiles && window.openInputProfiles()");
+                                    }
+                                    stream_window::StreamKeyAction::ToggleStats => {
+                                        sw.toggle_stats();
+                                    }
                                     stream_window::StreamKeyAction::CycleFrame(direction) => {
                                         let _ = webview.evaluate_script(&format!("cycleFrame({direction})"));
                                     }
