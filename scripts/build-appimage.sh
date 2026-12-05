@@ -121,4 +121,7 @@ for nss_module in libsoftokn3.so libfreebl3.so libfreeblpriv3.so libnssckbi.so; 
         exit 1
     fi
 done
-mv chiaki-ng-${ARCH}.AppImage chiaki-ng.AppImage
+# appimagetool names the output from the branded desktop entry.
+# Keep the legacy output path expected by the CI artifact upload.
+mv "NitroPlay-${ARCH}.AppImage" chiaki-ng.AppImage
+test -s chiaki-ng.AppImage

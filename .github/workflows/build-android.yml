@@ -1,6 +1,8 @@
 name: NitroPlay Android (APK)
 
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       publish:
@@ -9,7 +11,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   android:
@@ -97,7 +99,7 @@ jobs:
           path: dist/*.apk
 
       - name: Publicar release
-        if: ${{ inputs.publish }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-v${{ github.run_number }}
